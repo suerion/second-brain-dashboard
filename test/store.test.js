@@ -67,7 +67,7 @@ test("T06–T07 T11–T18 T23–T25 local Wrangler with restart", { timeout: 9e4
   }
   t.after(stop);
   async function start() {
-    child = spawn("node_modules/.bin/wrangler", ["dev", "--local", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0", "--persist-to", dir, "--no-show-interactive-dev-session"], {
+    child = spawn("node_modules/.bin/wrangler", ["dev", "--config", "wrangler.local.jsonc", "--local", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0", "--persist-to", dir, "--no-show-interactive-dev-session"], {
       detached: true,
       stdio: "ignore",
       env: { ...process.env, WRANGLER_SEND_METRICS: "false" }

@@ -91,7 +91,9 @@ function setup(t) {
 }
 
 test("preview has private-by-default routing and dedicated SQLite",()=>{
-  const c=JSON.parse(readFileSync("wrangler.preview.jsonc"));
+  const c=JSON.parse(readFileSync("wrangler.jsonc"));
+  assert.equal(c.name, "second-brain-dashboard-preview");
+  assert.equal(c.main, "src/preview.js");
   assert.equal(c.workers_dev,false);
   assert.equal(c.preview_urls,false);
   assert.equal(c.assets.run_worker_first,true);
@@ -245,4 +247,14 @@ test("login flow creation bounded",async t=>{
   t.mock.method(Date,"now",()=>now);
   for(let i=0;i<30;i++)assert.equal((await send("/login")).status,200);
   assert.equal((await send("/login")).status,429);
+});
+
+test("npm dev explicitly selects the loopback worker", () => {
+  const local = JSON.parse(readFileSync("wrangler.local.jsonc"));
+  const { scripts } = JSON.parse(readFileSync("package.json"));
+  assert.match(scripts.dev, /--config wrangler\.local\.jsonc --local /);
+  assert.equal(local.main, "src/index.js");
+  assert.equal(local.durable_objects.bindings[0].class_name, "Store");
+  assert.equal(local.workers_dev, false);
+  assert.equal(local.preview_urls, false);
 });

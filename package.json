@@ -5,7 +5,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
-    "dev": "WRANGLER_SEND_METRICS=false wrangler dev --local --persist-to .wrangler/dashboard --ip 127.0.0.1 --no-show-interactive-dev-session",
+    "dev": "WRANGLER_SEND_METRICS=false wrangler dev --config wrangler.local.jsonc --local --persist-to .wrangler/dashboard --ip 127.0.0.1 --no-show-interactive-dev-session",
     "test": "node --test"
   },
   "dependencies": {

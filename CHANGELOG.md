@@ -4,6 +4,11 @@ All completed, approved project changes are recorded here. Planned work is not l
 
 ## Unreleased
 
+### 2026-12-25 | Wrangler configuration for v0.1.0
+
+- Codex moved wrangler.preview.jsonc to wrangler.jsonc so the default name matches the OAuth Worker. Moved loopback settings to wrangler.local.jsonc and updated package.json, test/store.test.js, test/oauth.test.js and README.md. Both configurations keep public and version URLs disabled.
+- All 46 tests passed. Local Wrangler with the default configuration denied /, /app.js and /api/tasks with HTTP 403 without configuration secrets. The first port was occupied, so the check ran on a free loopback port. Cloudflare Builds detection and hosted login remain unverified. No deployment.
+
 ### 2026-12-25 | Owner-only GitHub OAuth preview candidate
 
 - Codex replaced the unpublished Access experiment with a separate GitHub OAuth entry to avoid Zero Trust enrollment. No extra dependencies. The preview has no enabled public routes.
