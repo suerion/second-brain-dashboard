@@ -17,6 +17,12 @@ Project initialization. No application, live authentication, model integration o
 
 The initial prototype will use synthetic or public data only. The planned runtime is Cloudflare Workers with SQLite-backed Durable Objects, subject to quota and security checks. Existing free-tier limits must be respected. No paid services, private repository access or automated deployment are enabled by this repository initialization.
 
+## Future: optional Discord connector and multi-user access
+
+A future milestone may add Discord sign-in and secure account linking, plus an optional bot for submitting ideas and tasks, querying explicitly permitted AI and knowledge features, checking results, and reviewing or approving eligible actions. Only approved servers, channels, accounts and roles may participate. Dashboard-side project permissions, per-user limits and auditable approval policies apply regardless of the connector used. Removing a role or account link must revoke the corresponding access.
+
+Discord is not part of the initial prototype. A bot installation, new identity provider, live model calls and approval integration require separate approval and security validation.
+
 ## Development
 
 See [AGENTS.md](AGENTS.md) for development and security constraints and [CHANGELOG.md](CHANGELOG.md) for the recorded project history.
