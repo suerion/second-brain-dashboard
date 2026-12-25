@@ -27,14 +27,26 @@ Open http://127.0.0.1:8787 when Wrangler is ready. Stop with Ctrl+C. Wrangler us
 
 ## Local architecture and limits
 
-- Workers Static Assets serves `public/`. The Worker in `src/index.js` routes same-origin JSON requests to one SQLite Durable Object per fixed project and demo user. There is no authentication. The fixed IDs provide no production isolation.
+- Workers Static Assets serves `public/`. The Worker in `src/index.js` routes same-origin JSON requests to one SQLite Durable Object per fixed project and demo user. The loopback entry has no authentication. The fixed IDs provide no production isolation.
 - `src/api.js` and Zod contracts validate actions independently of the UI. POST bodies are limited to 4,096 bytes. Lists return up to 25 entries per page.
 - `src/policy.js` and `src/store.js` enforce approval and usage. SQLite holds users, tasks, approvals, attempts, daily usage and events. One approval lasts 15 minutes. Expiry is recorded on access. The SHA-256 digest covers user, project, job, version, input, template, scenario, provider, model, budget and attempt number.
 - One synchronous transaction consumes approval, reserves the full budget and records dispatch. Storage sync precedes the local adapter. A simulation reserves 256 to 2,000 tokens per attempt (UI choices 500, 1,000 or 2,000). Limits are two attempts per job, 20 attempts and 20,000 reserved tokens per UTC day. Reservations include errors. These counters do not measure real usage or billing.
 - `src/agent.js` uses only the local adapter in `src/adapters/` and synthetic fixtures. A failure or simulated 429 requires fresh manual approval for another attempt. The scenario stays fixed. An uncertain dispatch stays blocked. Initialization marks interrupted dispatches unconfirmed. No automatic retries or privileged tools exist.
-- Review changes only the simulated decision. Export produces a Markdown download. No external writes, connectors, authentication or live providers are configured.
+- Review changes only the simulated decision. Export produces a Markdown download. No external writes, connectors or live model providers are configured.
 
 Zod is MIT licensed. Wrangler is a development dependency under MIT OR Apache-2.0. The lockfile also includes platform-specific development dependencies such as libvips with LGPL terms. Keep applicable third-party notices when redistributing components. No third-party binaries are checked in.
+
+## GitHub OAuth preview candidate
+
+Local development stays on loopback. The separate preview entry in wrangler.preview.jsonc requires HTTPS at second-brain-dashboard-preview.ACCOUNT.workers.dev. Both public routing and version URLs remain disabled. No deployment, automatic builds or Zero Trust setup. Do not expose the loopback entry.
+
+Only the preview login page (GET /login), form submission (POST /auth/github/start) and exact GET /auth/github/callback are public. A dedicated GitHub OAuth App must have this exact callback on the fixed origin. Configure PREVIEW_SUBDOMAIN with the account label and GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and GITHUB_OWNER_ID solely as preview Worker Secrets after separate approval. Use the independently verified numeric owner ID. The OAuth client ID is visible in the authorization URL by design. Never log queries, codes, cookies or tokens.
+
+No scopes are requested. The token response must explicitly report an empty scope. Only GitHub's authenticated user endpoint is queried, then the token is discarded. Login uses one-time browser-bound state and PKCE S256. Forms and flows expire after five minutes. The shared demo limits creation to 30 steps per minute and 60 outstanding records. This can temporarily block owner login during abuse.
+
+PreviewStore uses separate SQLite storage. Sessions use opaque Secure HttpOnly cookies, 30 minutes idle and eight hours absolute. POST requires a matching origin and a session-bound CSRF header for authenticated actions. Use Abmelden or Alle Sitzungen beenden to revoke access. GitHub revocation alone does not immediately end local sessions. A provider-specific subject hash binds the fixed demo user. No account linking is enabled.
+
+Run npm test with synthetic identities only. Before any online use separately approve account setup, check Free limits and CPU, verify owner login, session revocation and denial on alternate URLs, assets, APIs and export. Keep the route disabled if verification or zero additional cost is uncertain.
 
 ## Planned direction
 

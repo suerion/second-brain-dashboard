@@ -29,8 +29,11 @@ async function guard(fn) {
     alert.textContent = e.message;
   }
 }
+let csrf;
 async function api(path, data) {
-  const r = await fetch("/api/" + path, data ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) } : {});
+  const r = await fetch("/api/" + path, data ? { method: "POST", headers: { "Content-Type": "application/json", ...(csrf ? {"X-CSRF-Token": csrf} : {}) }, body: JSON.stringify(data) } : {});
+  if (r.status === 401) location.replace("/login");
+  if (r.status === 403 || r.status === 401 || r.status === 503) throw Error("Zugriff gesperrt. Bitte Seite neu laden.");
   const value = await r.json();
   if (!r.ok) throw Error(value.error);
   return value;
@@ -184,6 +187,19 @@ nav.forEach((n, i) => n.onclick = () => guard(() => {
   return render();
 }));
 guard(async () => {
+  if (!["localhost","127.0.0.1"].includes(location.hostname)) {
+    ({csrf} = await api("session"));
+    const session = $("#session");
+    session.hidden = false;
+    session.className = "pair";
+    for (const [label, path] of [["Abmelden","logout"],["Alle Sitzungen beenden","logout-all"]]) {
+      session.append(button(label, async () => {
+        await api(path, {});
+        location.replace("/login");
+      }));
+    }
+    window.addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+  }
   config = await api("providers");
   $("#new").onclick = form;
   nav[0].click();

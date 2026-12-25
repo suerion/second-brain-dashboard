@@ -4,6 +4,13 @@ All completed, approved project changes are recorded here. Planned work is not l
 
 ## Unreleased
 
+### 2026-12-25 | Owner-only GitHub OAuth preview candidate
+
+- Codex replaced the unpublished Access experiment with a separate GitHub OAuth entry to avoid Zero Trust enrollment. No extra dependencies. The preview has no enabled public routes.
+- Added src/{oauth,preview,router,sessions}.js, wrangler.preview.jsonc and test/oauth.test.js. Updated src/index.js, public/{index.html,app.js}, test/api.test.js, README.md and CHANGELOG.md.
+- 45 of 45 Node tests passed. Includes local Wrangler mock persistence and concurrency. The preview tests used synthetic GitHub responses and Node SQLite for PKCE, state, duplicate callbacks, owner ID, scope rejection, expiry, CSRF, protected export and session revocation including a pending callback.
+- Open checks include the live OAuth exchange, actual browser cookies, preview runtime integration, abuse controls and Free CPU limits. No live credentials, app registration, deployment or provider integrations enabled.
+
 ### 2026-12-25 | 0.1.0 local mock prototype (AI-0004)
 
 - Responsible AI: Codex. The owner approved local implementation and validation from `64af8af` with 22 new files and two documentation updates. The goal was to exercise human-controlled orchestration with synthetic fixtures before considering integrations.

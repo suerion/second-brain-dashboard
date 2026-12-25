@@ -11,3 +11,10 @@ for (const [name, path, method, origin, body, code] of [
   const request = new Request("http://localhost/api/" + path, { method, headers: { origin, "Content-Type": "application/json" }, body });
   assert.equal((await api(request)).status, code);
 });
+test("API keeps its own origin and JSON checks behind OAuth", async () => {
+  const url = "https://preview.example/api/tasks";
+  for (const [headers, expected] of [[{},403],[{origin:"https://preview.example"},415]]) {
+    const r = await api(new Request(url, {method:"POST", headers, body:"{}"}));
+    assert.equal(r.status,expected);
+  }
+});
