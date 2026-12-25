@@ -4,7 +4,37 @@ A source-available dashboard for personal knowledge management and human-control
 
 ## Status
 
-Project initialization. No application, live authentication, model integration or deployment is included yet.
+Version 0.1.0 is a local, German-language simulation. The dashboard accepts only predefined synthetic jobs. Anyone with local access can act as the same demo user. Keep it on loopback in an isolated environment. Never expose it publicly or enter credentials or private data.
+
+## Run locally
+
+Use Linux with Node.js 24 and npm. The package install needs registry access. No Cloudflare login, remote bindings or model account are needed.
+
+```sh
+npm ci --no-audit --no-fund
+npm test
+npm run dev
+```
+
+Open http://127.0.0.1:8787 when Wrangler is ready. Stop with Ctrl+C. Wrangler uses local SQLite under `.wrangler/dashboard`. Tests use separate generated `.wrangler/test-*` directories and loopback ports. Local databases persist until removed and are ignored by Git. Test directories can accumulate. Do not run deployment commands.
+
+## Try a job
+
+1. Choose **Neuer Auftrag**, a synthetic template, an outcome and a token budget.
+2. Select **Auftrag erstellen**. Inspect the input, model, scenario and budget. Choose **Freigeben** or **Ablehnen**.
+3. Choose **Mock starten** once. With **Erfolg**, inspect the output and select **Annehmen** or **Verwerfen**. **Markdown ↓** downloads the current result and its history, including a pending review if applicable.
+4. Check **Ereignisse** and **Nutzung**. Try a simulated provider failure, rate limit or uncertain dispatch. Refresh to see changes made in another tab.
+
+## Local architecture and limits
+
+- Workers Static Assets serves `public/`. The Worker in `src/index.js` routes same-origin JSON requests to one SQLite Durable Object per fixed project and demo user. There is no authentication. The fixed IDs provide no production isolation.
+- `src/api.js` and Zod contracts validate actions independently of the UI. POST bodies are limited to 4,096 bytes. Lists return up to 25 entries per page.
+- `src/policy.js` and `src/store.js` enforce approval and usage. SQLite holds users, tasks, approvals, attempts, daily usage and events. One approval lasts 15 minutes. Expiry is recorded on access. The SHA-256 digest covers user, project, job, version, input, template, scenario, provider, model, budget and attempt number.
+- One synchronous transaction consumes approval, reserves the full budget and records dispatch. Storage sync precedes the local adapter. A simulation reserves 256 to 2,000 tokens per attempt (UI choices 500, 1,000 or 2,000). Limits are two attempts per job, 20 attempts and 20,000 reserved tokens per UTC day. Reservations include errors. These counters do not measure real usage or billing.
+- `src/agent.js` uses only the local adapter in `src/adapters/` and synthetic fixtures. A failure or simulated 429 requires fresh manual approval for another attempt. The scenario stays fixed. An uncertain dispatch stays blocked. Initialization marks interrupted dispatches unconfirmed. No automatic retries or privileged tools exist.
+- Review changes only the simulated decision. Export produces a Markdown download. No external writes, connectors, authentication or live providers are configured.
+
+Zod is MIT licensed. Wrangler is a development dependency under MIT OR Apache-2.0. The lockfile also includes platform-specific development dependencies such as libvips with LGPL terms. Keep applicable third-party notices when redistributing components. No third-party binaries are checked in.
 
 ## Planned direction
 
@@ -15,7 +45,7 @@ Project initialization. No application, live authentication, model integration o
 - Clear task states, audit events, usage limits and reviewable Markdown exports.
 - Separation between public application code and private knowledge, credentials and repository access.
 
-The initial prototype will use synthetic or public data only. The planned runtime is Cloudflare Workers with SQLite-backed Durable Objects, subject to quota and security checks. Existing free-tier limits must be respected. No paid services, private repository access or automated deployment are enabled by this repository initialization.
+Any future hosted runtime requires separate approval, quota measurements and security checks. Existing free-tier limits must be respected. No paid services, private repository access or automated deployment are enabled by this repository initialization.
 
 ## Future: optional Discord connector and multi-user access
 

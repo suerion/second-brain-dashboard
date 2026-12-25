@@ -4,6 +4,28 @@ All completed, approved project changes are recorded here. Planned work is not l
 
 ## Unreleased
 
+### 2026-12-25 | 0.1.0 local mock prototype (AI-0004)
+
+- Responsible AI: Codex. The owner approved local implementation and validation from `64af8af` with 22 new files and two documentation updates. The goal was to exercise human-controlled orchestration with synthetic fixtures before considering integrations.
+- Added responsive German UI, local API, SQLite storage, single-use approvals, mock outcomes, review, history, Markdown download and simulated quotas. No publication or deployment.
+- Added `package.json`, `package-lock.json`, `wrangler.jsonc`, `public/{index.html,styles.css,app.js}`, `src/{index,api,contracts,policy,store,agent,export,fixtures}.js`, `src/adapters/{registry,mock}.js` and `test/{contracts,policy,agent,store,api,export}.test.js`. Updated `README.md` and `CHANGELOG.md`. License, attribution and development instructions retained.
+
+#### Validation in isolated Linux environment
+
+- Node 24.22.3, Zod 4.6.7 and Wrangler 4.177.0. Initial 28 tests passed. Final `npm test` passed 29 of 29 with no skips, cancellations or failures. Several checks share a test. Browser checks ran separately.
+- T01–T13 and T19–T22 covered strict synthetic inputs, size limits, identity and project overrides, missing, expired, changed, rejected and reused approvals, invalid transitions, exact quota boundaries and UTC date change. Expiry and date boundaries used controlled values.
+- T14–T18 and T23–T25 used real local Wrangler SQLite. Eight concurrent approvals yielded one success and seven HTTP 409 responses. Eight concurrent starts yielded the same split. One attempt and 500 reserved tokens persisted with the reviewed result and ordered history across restart. Replaying the start failed. Failure and simulated rate limit required fresh approval. Unconfirmed dispatch rejected another approval.
+- Two additional approved jobs survived a second restart and competed for the final 1,000 tokens. One succeeded, one received HTTP 429 with approval intact and zero attempts. Final usage was 15 attempts and 20,000 tokens.
+- T26 forced a SQLite trigger failure after reservation using Node SQLite. Approval, job and budget rolled back. A separate simulated interruption before adapter execution recovered as unconfirmed with one reservation. These fault injections used Node, not an actual workerd process crash.
+- T27–T29 checked invalid routes, methods, origins and body sizes, plus zero fetch calls in the mock adapter.
+- T30–T36 ran in headless Chromium at 1366×800 and 360×800. The first navigation check timed out because decorative symbols changed accessible names. Explicit labels fixed it. Both widths then passed creation, approval, execution, result acceptance or rejection respectively, history navigation, usage increment, Markdown download, keyboard opening and Escape, and horizontal overflow checks. A synthetic HTML response intercepted by the browser appeared as text. No external browser requests or page errors were observed in the final checks. Browser checks were ad hoc and are not part of npm test.
+- T37 checked the license and required notice. No actual provider calls or paid resources were used.
+
+#### Limits and open items
+
+Local simulation only. No live authentication, multi-user isolation, account linking, Discord, private sources or write integration. No physical phone, full accessibility audit, production CPU, free-tier quota or real network delivery testing. No automatic retention cleanup. Reassess security, licensing and free-tier limits before any future separately approved distribution or hosted use.
+
+
 ### 2026-12-25 | Future Discord connector requirements
 
 - Project: Second Brain Dashboard. Responsible AI: ChatGPT.
