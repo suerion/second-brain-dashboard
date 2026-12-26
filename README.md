@@ -38,6 +38,8 @@ Zod is MIT licensed. Wrangler is a development dependency under MIT OR Apache-2.
 
 ## GitHub OAuth preview candidate
 
+The preview configuration uses `keep_vars` to preserve dashboard-managed text variables on Wrangler deploys. Review existing binding names and types before deployment. Worker secrets persist independently.
+
 Use `npm run dev` for loopback development with `wrangler.local.jsonc`. Never deploy that local configuration. The default `wrangler.jsonc` selects `second-brain-dashboard-preview` and runs `src/preview.js`. This preview requires HTTPS at second-brain-dashboard-preview.ACCOUNT.workers.dev. Both public routing and version URLs remain disabled. No deployment, automatic builds or Zero Trust setup. Do not expose the loopback entry.
 
 Only the preview login page (GET /login), form submission (POST /auth/github/start) and exact GET /auth/github/callback are public. A dedicated GitHub OAuth App must have this exact callback on the fixed origin. Configure PREVIEW_SUBDOMAIN with the account label and GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and GITHUB_OWNER_ID solely as preview Worker Secrets after separate approval. Use the independently verified numeric owner ID. The OAuth client ID is visible in the authorization URL by design. Never log queries, codes, cookies or tokens.

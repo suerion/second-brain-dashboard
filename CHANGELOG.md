@@ -4,6 +4,12 @@ All completed, approved project changes are recorded here. Planned work is not l
 
 ## Unreleased
 
+### 2026-12-26 | Preserve preview variables
+
+- Enabled `keep_vars` in wrangler.jsonc to preserve dashboard-managed text variables during deployment. Updated README.md and CHANGELOG.md.
+- All 46 tests passed. Verified both URL flags remain disabled and `keep_vars` is enabled. Wrangler 4.177.0 dry-run bundled the preview with STORE (PreviewStore) and ASSETS.
+- No deployment. Hosted variable retention and OAuth sign-in remain unverified.
+
 ### 2026-12-25 | Wrangler configuration for v0.1.0
 
 - Codex moved wrangler.preview.jsonc to wrangler.jsonc so the default name matches the OAuth Worker. Moved loopback settings to wrangler.local.jsonc and updated package.json, test/store.test.js, test/oauth.test.js and README.md. Both configurations keep public and version URLs disabled.
