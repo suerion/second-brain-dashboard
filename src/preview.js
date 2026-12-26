@@ -138,7 +138,12 @@ async function handle(request, env) {
 export default {
   async fetch(request, env) {
     try {
-      return secure(await handle(request, env));
+      const response = secure(await handle(request, env));
+      // Chromium sends Origin: null on form POSTs from no-referrer documents.
+      if (response.status === 200 && new URL(request.url).pathname === "/login") {
+        response.headers.set("Referrer-Policy", "same-origin");
+      }
+      return response;
     } catch {
       return secure(deny(503));
     }

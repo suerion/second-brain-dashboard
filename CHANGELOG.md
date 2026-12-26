@@ -4,6 +4,12 @@ All completed, approved project changes are recorded here. Planned work is not l
 
 ## Unreleased
 
+### 2026-12-26 | Recurring browser form failure during OAuth sign-in
+
+- A previously encountered browser form issue recurred at POST /auth/github/start. Chromium reproduced HTTP 403 before the fix. The original tests supplied Origin themselves.
+- Updated src/preview.js to use same-origin only on successful login pages. Kept strict Origin and CSRF checks. Added coverage in test/oauth.test.js and test/login_browser.py and documented the release check in README.md.
+- Both new checks failed before the fix. All 48 tests passed afterward, including Chromium with a simulated GitHub destination and rejection of null and foreign origins. Wrangler dry-run passed. Hosted sign-in still needs verification.
+
 ### 2026-12-26 | Preserve preview variables
 
 - Enabled `keep_vars` in wrangler.jsonc to preserve dashboard-managed text variables during deployment. Updated README.md and CHANGELOG.md.

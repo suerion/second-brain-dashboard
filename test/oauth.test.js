@@ -258,3 +258,40 @@ test("npm dev explicitly selects the loopback worker", () => {
   assert.equal(local.workers_dev, false);
   assert.equal(local.preview_urls, false);
 });
+
+test("only login HTML permits a same-origin referrer and null origins stay blocked", async t => {
+  const {send} = setup(t);
+  const page = await send("/login");
+  assert.equal(page.headers.get("referrer-policy"), "same-origin");
+  const args = ["/auth/github/start", cookie(page,"Flow"),
+    "proof=" + (await page.text()).match(/value="([^"]+)"/)[1]];
+  for (const source of ["null", "https://other.invalid", origin]) {
+    const response = await send(...args, undefined, source);
+    assert.equal(response.status, source === origin ? 303 : 403);
+    assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+  }
+});
+
+if (process.env.TEST_LOGIN_BROWSER === "1") {
+  test("Chromium submits the real login form and reaches simulated GitHub", async t => {
+    const {spawn} = await import("node:child_process");
+    const {createInterface} = await import("node:readline");
+    const {once} = await import("node:events");
+    const {env} = setup(t);
+    const child = spawn("python3", ["test/login_browser.py", origin], {
+      stdio: ["pipe", "pipe", "inherit"]
+    });
+    const exited = once(child, "exit");
+    t.after(() => child.kill());
+    for await (const line of createInterface({input: child.stdout})) {
+      const {url, ...init} = JSON.parse(line);
+      assert.equal(new URL(url).origin, origin);
+      const response = await preview.fetch(new Request(url, init), env);
+      child.stdin.write(JSON.stringify({
+        status: response.status, headers: Object.fromEntries(response.headers),
+        body: await response.text()
+      }) + "\n");
+    }
+    assert.equal((await exited)[0], 0);
+  });
+}

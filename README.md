@@ -38,6 +38,10 @@ Zod is MIT licensed. Wrangler is a development dependency under MIT OR Apache-2.
 
 ## GitHub OAuth preview candidate
 
+Only the successful login form uses `Referrer-Policy: same-origin`. Chromium can send `Origin: null` when submitting a form under `no-referrer`, which fails the strict origin check. Keep `no-referrer` on redirects, errors and callback responses.
+
+Before preview releases, run `TEST_LOGIN_BROWSER=1 npm test` in the isolated Linux environment with Python 3, Playwright and /usr/bin/chromium. This adds a browser test to the standard suite. It submits the actual form through the in-memory Worker fixture and intercepts the GitHub redirect locally. Synthetic POST tests alone can miss browser-generated header changes.
+
 The preview configuration uses `keep_vars` to preserve dashboard-managed text variables on Wrangler deploys. Review existing binding names and types before deployment. Worker secrets persist independently.
 
 Use `npm run dev` for loopback development with `wrangler.local.jsonc`. Never deploy that local configuration. The default `wrangler.jsonc` selects `second-brain-dashboard-preview` and runs `src/preview.js`. This preview requires HTTPS at second-brain-dashboard-preview.ACCOUNT.workers.dev. Both public routing and version URLs remain disabled. No deployment, automatic builds or Zero Trust setup. Do not expose the loopback entry.
