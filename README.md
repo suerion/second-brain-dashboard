@@ -4,11 +4,13 @@ A source-available dashboard for personal knowledge management and human-control
 
 ## Status
 
-Version 0.1.0 is a local, German-language simulation. The dashboard accepts only predefined synthetic jobs. Anyone with local access can act as the same demo user. Keep it on loopback in an isolated environment. Never expose it publicly or enter credentials or private data.
+v0.2.0 is a **local simulation** with a German interface. Mock templates remain the default. Free-form jobs can also use the mock or a simulated Groq Chat Completions endpoint for `openai/gpt-oss-120b`. Neither adapter can send a model request. The additional spending budget is €0. No AI credentials, cloud accounts or external services are needed to run it.
+
+The isolated loopback Worker has one shared demo identity. Anyone who can reach that process can act as that identity. Keep it on loopback. Use only synthetic or public test text. Do not enter credentials, personal information, internal notes or conversation histories. The pattern filter can miss sensitive data. Input, results and history persist in local SQLite. No automatic deletion is enabled.
 
 ## Run locally
 
-Use Linux with Node.js 24 and npm. The package install needs registry access. No Cloudflare login, remote bindings or model account are needed.
+Use Linux with Node.js 24 and npm. A fresh dependency installation needs registry access. Skip that step when the locked dependencies are already available.
 
 ```sh
 npm ci --no-audit --no-fund
@@ -16,23 +18,53 @@ npm test
 npm run dev
 ```
 
-Open http://127.0.0.1:8787 when Wrangler is ready. Stop with Ctrl+C. Wrangler uses local SQLite under `.wrangler/dashboard`. Tests use separate generated `.wrangler/test-*` directories and loopback ports. Local databases persist until removed and are ignored by Git. Test directories can accumulate. Do not run deployment commands.
+Open http://127.0.0.1:8787 when Wrangler is ready. Stop with Ctrl+C. Wrangler uses local SQLite under `.wrangler/dashboard`. Tests use separate generated `.wrangler/test-*` directories and loopback ports. Local databases persist until removed and are ignored by Git. Test directories can accumulate. Do not deploy the local configuration.
+
+With Python 3, Playwright and /usr/bin/chromium already installed in the isolated environment, run the browser checks as well.
+
+```sh
+TEST_LOGIN_BROWSER=1 npm test
+python3 test/dashboard_browser.py
+```
+
+The first command includes intercepted OAuth and a local Wrangler restart test. The second launches a separate temporary loopback Worker, restricts Chromium to that origin, exercises desktop and mobile layouts and writes synthetic screenshots to ignored `exports/`. Neither test requires access to a hosted Worker or any identity provider.
+
+To exercise rollback against the original v0.1.0 Worker, use a checkout with the local Git object `c79b9a3a91e554c06919c53524929da3a86cfc3c` available.
+
+```sh
+TEST_LOGIN_BROWSER=1 TEST_ROLLBACK=1 npm test
+```
+
+The optional test reads the pinned files with `git show` into a temporary directory under `.wrangler/`. It starts the two versions in turn against one isolated SQLite store. It checks creation, approval and execution after rollback, invalidation of legacy grants, and preservation of the newer journal on return. It never switches branches or fetches missing history.
 
 ## Try a job
 
-1. Choose **Neuer Auftrag**, a synthetic template, an outcome and a token budget.
-2. Select **Auftrag erstellen**. Inspect the input, model, scenario and budget. Choose **Freigeben** or **Ablehnen**.
-3. Choose **Mock starten** once. With **Erfolg**, inspect the output and select **Annehmen** or **Verwerfen**. **Markdown ↓** downloads the current result and its history, including a pending review if applicable.
-4. Check **Ereignisse** and **Nutzung**. Try a simulated provider failure, rate limit or uncertain dispatch. Refresh to see changes made in another tab.
+1. Choose **Neuer Auftrag**. Keep the mock template or explicitly choose **Mock · Freitext** or **Groq · lokaler Test**. Free text accepts a local title of 1–80 Unicode code points and 1–2,000 UTF-8 bytes of instructions. Select a data class, output cap and test scenario.
+2. Select **Auftrag erstellen**. Inspect the text, provider, model, attempt and reservation. A revision invalidates the previous grant and preserves the attempt count.
+3. Choose **Freigeben** or **Ablehnen**. To run an approved job, select **Mock starten** or **Groq-Test einmal starten** separately. If a browser loses a response, reopen the job and inspect its state.
+4. Review the result with **Annehmen** or **Verwerfen**. The Markdown download labels unreviewed output, quotes untrusted content, lists usage per attempt and shows UTC and Europe/Vienna times. Acceptance only records a decision. There is no external write.
+5. Check **Ereignisse** and **Nutzung & Kosten**. Try a simulated rejection, rate limit or uncertain dispatch. Refresh manually for changes made in another tab.
 
-## Local architecture and limits
+## Architecture and safeguards
 
-- Workers Static Assets serves `public/`. The Worker in `src/index.js` routes same-origin JSON requests to one SQLite Durable Object per fixed project and demo user. The loopback entry has no authentication. The fixed IDs provide no production isolation.
-- `src/api.js` and Zod contracts validate actions independently of the UI. POST bodies are limited to 4,096 bytes. Lists return up to 25 entries per page.
-- `src/policy.js` and `src/store.js` enforce approval and usage. SQLite holds users, tasks, approvals, attempts, daily usage and events. One approval lasts 15 minutes. Expiry is recorded on access. The SHA-256 digest covers user, project, job, version, input, template, scenario, provider, model, budget and attempt number.
-- One synchronous transaction consumes approval, reserves the full budget and records dispatch. Storage sync precedes the local adapter. A simulation reserves 256 to 2,000 tokens per attempt (UI choices 500, 1,000 or 2,000). Limits are two attempts per job, 20 attempts and 20,000 reserved tokens per UTC day. Reservations include errors. These counters do not measure real usage or billing.
-- `src/agent.js` uses only the local adapter in `src/adapters/` and synthetic fixtures. A failure or simulated 429 requires fresh manual approval for another attempt. The scenario stays fixed. An uncertain dispatch stays blocked. Initialization marks interrupted dispatches unconfirmed. No automatic retries or privileged tools exist.
-- Review changes only the simulated decision. Export produces a Markdown download. No external writes, connectors or live model providers are configured.
+- Static Assets serves `public/` behind the Worker. `src/index.js` selects the local project and demo user. The separate preview uses the existing owner-bound `PreviewStore`. The two entries have different storage and authentication boundaries.
+- `src/api.js` validates origin, media type, the 4,096-byte body limit including JSON escaping, UTF-8 and strict Zod contracts. The Worker supplies the actor. Lists return up to 25 entries. Free-text titles and prompts are omitted from event records.
+- API failures return JSON from the Worker. The client checks status, media type and response shape. A missing overview panel shows unknown values. Missing usage or provider data blocks dependent actions. No automated POST retries. If an HTML 404 recurs at `/api/overview`, capture UTC, method, path without query, status, media type and version. Compare the active build SHA and routing separately. Keep bodies, cookies and header dumps out of diagnostics. The original hosted cause remains unknown.
+- A single-use SHA-256 grant covers the exact task, actor, project, revision, scenario, classification, payload, model, rules, limits and next attempt. It expires after 15 minutes. Preview grants are bound to the session. Logout, rotation and edits invalidate them. Review has its own result-bound digest. Loopback approval is only a simulation of a personal decision.
+- `src/store.js` rechecks the snapshot and actor in a synchronous SQLite transaction, consumes the grant and records dispatch, reservation and event together. Storage sync precedes the asynchronous adapter. Recovery marks interrupted attempts unconfirmed at restart or on access after 60 seconds. Ambiguous dispatch blocks further execution of that job. Failed and rate-limited attempts require a fresh approval. No fallback or automatic retry.
+- The key filter checks token prefixes at word boundaries and bearer values with at least 20 token-like characters. Ordinary terms such as “Task-Verteilung” and “Bearer Token” are accepted. This heuristic does not guarantee detection of sensitive text.
+- Schema v2 keeps the original four columns of both `approvals` and `attempts`. Separate tables hold open session bindings (`approval_session`), dispatch timestamps and measurements (`attempt_usage`), and quota state. Old grants without a session binding expire. Legacy mock reservations stay in their original table. Historical measurements remain unknown.
+- During a rollback, run only original v0.1.0 templates. The v0.1.0 UI and ledger cannot interpret v0.2.0 free-text or Groq jobs. Preserve the database and journal and recheck all pending jobs when returning to v0.2.0. Test a migration on a copy before considering hosted use.
+- The unpublished first v0.2.0 test build used incompatible five-column tables. Its disposable local databases are rejected. Keep those directories intact and use a fresh local persistence directory for corrected tests. Existing v0.1.0 stores follow the additive migration.
+- `src/adapters/groq.js` models one non-streaming response with no tools. Only the instruction enters the message. A local function constructs fixture replies. Validation covers response size (64 KiB), timeout (30 s), model, finish reason, content, rate windows and usage. Reasoning text and raw responses are discarded. The registry exposes two local adapters. Live transport and model credentials are absent.
+
+## Usage and cost boundaries
+
+Each simulation pool has a separate limit of 20 starts and 20,000 reserved tokens per UTC day. Each job allows two attempts. Mock templates retain their 256–2,000 token budgets. Free-text reservations use UTF-8 input bytes plus a 256-token format allowance plus 256 or 512 output tokens. This estimate is for simulation only. Groq tests permit one in-flight request and one start per 60 seconds, including across day boundaries.
+
+`GET /api/usage` shows daily and monthly counters, a paginated attempt journal, and simulated request/day and token/minute windows. The test response provides synthetic input and output values. A missing total can be calculated from both components. Cached and reasoning counts are subsets. The UI distinguishes reservations, simulated usage, partial totals and unknown values. A missing usage record after success, an overrun, invalid provider access or an indeterminate 429 pause blocks further Groq tests pending inspection. Reservations remain charged on errors. Warnings begin at 70% and 90%, with server enforcement at the limit.
+
+No billing or infrastructure counters are fetched. Real API organization usage, account subscriptions, credits, Workers, Durable Objects, SQL, builds and Workers AI stay unknown. Before any separately approved live integration, verify free-tier eligibility, data handling, quota headroom, token bounds, retention and a fail-closed authorization window. Local reservations cannot certify a provider bill.
 
 Zod is MIT licensed. Wrangler is a development dependency under MIT OR Apache-2.0. The lockfile also includes platform-specific development dependencies such as libvips with LGPL terms. Keep applicable third-party notices when redistributing components. No third-party binaries are checked in.
 
@@ -46,9 +78,9 @@ Before preview releases, run `TEST_LOGIN_BROWSER=1 npm test` in the isolated Lin
 
 The preview configuration uses `keep_vars` to preserve dashboard-managed text variables on Wrangler deploys. Review existing binding names and types before deployment. Worker secrets persist independently.
 
-Use `npm run dev` for loopback development with `wrangler.local.jsonc`. Never deploy that local configuration. The default `wrangler.jsonc` selects `second-brain-dashboard-preview` and runs `src/preview.js`. This preview requires HTTPS at second-brain-dashboard-preview.ACCOUNT.workers.dev. Both public routing and version URLs remain disabled. No deployment, automatic builds or Zero Trust setup. Do not expose the loopback entry.
+Use `npm run dev` for loopback development with `wrangler.local.jsonc`. Never deploy that local configuration. The default `wrangler.jsonc` selects `second-brain-dashboard-preview` and runs `src/preview.js`. This preview requires HTTPS at second-brain-dashboard-preview.ACCOUNT.workers.dev. The repository configuration disables both workers.dev and version URLs. Remote settings must be checked independently. Do not expose the loopback entry.
 
-Only the preview login page (GET /login), form submission (POST /auth/github/start) and exact GET /auth/github/callback are public. A dedicated GitHub OAuth App must have this exact callback on the fixed origin. Configure PREVIEW_SUBDOMAIN with the account label and GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and GITHUB_OWNER_ID solely as preview Worker Secrets after separate approval. Use the independently verified numeric owner ID. The OAuth client ID is visible in the authorization URL by design. Never log queries, codes, cookies or tokens.
+A static icon is public at GET /favicon.ico. The preview login page (GET /login), form submission (POST /auth/github/start) and exact GET /auth/github/callback are public. A dedicated GitHub OAuth App must have this exact callback on the fixed origin. Configure PREVIEW_SUBDOMAIN with the account label and GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and GITHUB_OWNER_ID solely as preview Worker Secrets after separate approval. Use the independently verified numeric owner ID. The OAuth client ID is visible in the authorization URL by design. Never log queries, codes, cookies or tokens.
 
 No scopes are requested. The token response must explicitly report an empty scope. Only GitHub's authenticated user endpoint is queried, then the token is discarded. Login uses one-time browser-bound state and PKCE S256. Forms and flows expire after five minutes. The shared demo limits creation to 30 steps per minute and 60 outstanding records. This can temporarily block owner login during abuse.
 
@@ -60,12 +92,12 @@ Run npm test with synthetic identities only. Before any online use separately ap
 
 - A small cloud-hosted dashboard with a central task and result overview.
 - GitHub sign-in initially, with securely linked additional identities such as Google planned.
-- Provider-independent model adapters, with an initially simulated model and later optional Groq integration.
+- Additional providers behind the existing adapter boundary, subject to independent review of live transport and quotas.
 - Explicit human approval before model requests and separate approval for proposed changes or writes.
 - Clear task states, audit events, usage limits and reviewable Markdown exports.
 - Separation between public application code and private knowledge, credentials and repository access.
 
-Any future hosted runtime requires separate approval, quota measurements and security checks. Existing free-tier limits must be respected. No paid services, private repository access or automated deployment are enabled by this repository initialization.
+Any future hosted runtime requires separate approval, quota measurements and security checks. Existing free-tier limits must be respected. Paid services, private repository access and automatic deployment remain outside this scope.
 
 ## Future: optional Discord connector and multi-user access
 

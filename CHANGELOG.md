@@ -4,6 +4,21 @@ All completed, approved project changes are recorded here. Planned work is not l
 
 ## Unreleased
 
+### 2026-12-26 | v0.2.0 first review corrections
+
+- Fixed ordinary words matching key fragments in src/contracts.js. Titles and instructions now accept “Task-Verteilung”, “Risk-Assessment”, “Disk-Speicherkonzepte” and “Was ist ein Bearer Token”. Tests retain rejection of synthetic key patterns and long bearer credentials.
+- Kept the v0.1.0 four-column inserts compatible in src/store.js and src/usage.js. Moved pending session bindings into approval_session and read dispatch times from attempt_usage. Expire unbound approvals and reconcile attempts marked unconfirmed by v0.1.0 without resending. The original unpublished v0.2.0 test layout needs a fresh test directory.
+- Added regression coverage in test/v2.test.js and test/store.test.js. Documented rollback scope in README.md. Reproduced both column-count failures and the false-positive filter before correction. All 77 tests passed with Chromium and the pinned v0.1.0 Worker enabled, including a local v1 → v2 → v1 → v2 SQLite round trip. The separate dashboard browser run and both Wrangler dry runs passed.
+- Scope remains simulation only. Before live use, review provider lock recovery, empty completions with usage, missing reset times, transport isolation and time-limited authorization. The hosted overview error remains unverified. No deployment.
+
+### 2026-12-26 | v0.2.0 local simulation and review candidate
+
+- Updated README.md and package metadata. No dependency or license changes. The default mock still supports all templates and scenarios. Added free-form mock jobs and a local Groq Chat Completions fixture for openai/gpt-oss-120b. Live model dispatch is unavailable.
+- Updated public/{index.html,app.js,styles.css} and added public/{client,usage}.js. Isolated failed panels, handled malformed API responses and allowed manual read-only recovery after the reported HTML 404. Added a version header, local login styles and icon in src/{preview,router}.js.
+- Updated src/{api,contracts,policy,sessions,agent,store}.js and src/adapters/registry.js. Bound grants to a session, revision and payload, reviewed results by digest, and preserved the two-step start with atomic reservation. Added src/adapters/groq.js and src/usage.js for simulated replies, additive SQLite migration, separate counters and quota checks. Revised src/export.js for safe Markdown, source, times and decision status.
+- Updated test/{agent,oauth,store}.test.js and test/login_browser.py. Added test/v2.test.js and test/dashboard_browser.py. All 70 Node tests passed with the Chromium login check enabled. Separate desktop and mobile checks and both local Wrangler dry runs passed. Real local SQLite retained the mock and Groq fixture results after restart. Each eight-way start produced one accepted dispatch.
+- The cause of the original hosted overview 404 remains unverified. No deployment, real inference, billing check, remote migration or live OAuth test was performed for this version. Retention and any live integration require separate approval.
+
 ### 2026-12-26 | OAuth callback runtime compatibility
 
 - Enabled `fetch_redirect_error` in wrangler.jsonc after a reported HTTP 503 following GitHub authorization. Documented this recurring compatibility issue in README.md.
