@@ -6,7 +6,8 @@ const flowTTL = 5 * 60_000;
 
 // One dedicated preview object serializes the owner's sign-ins and revocations.
 export class Sessions {
-  constructor(storage) {
+  constructor(storage, revokeApprovals) {
+    this.revokeApprovals = revokeApprovals;
     this.tx = fn => storage.transactionSync(fn);
     this.sql = (q, ...args) => storage.sql.exec(q, ...args).toArray();
     this.sql(`
@@ -21,7 +22,8 @@ export class Sessions {
   }
   cleanup(now) {
     this.sql("DELETE FROM login_flow WHERE expires<=?", now);
-    this.sql("DELETE FROM login_session WHERE expires<=? OR touched<=?", now, now-idle);
+    for (const {digest} of this.sql("DELETE FROM login_session WHERE expires<=? OR touched<=? RETURNING digest",now,now-idle))
+      this.revokeApprovals(digest);
   }
   issue(browser, phase, proof) {
     return this.tx(() => {
@@ -49,6 +51,7 @@ export class Sessions {
       const now = Date.now();
       if (flow.epoch !== this.sql("SELECT epoch FROM login_control")[0].epoch || now >= flow.expires) return false;
       this.cleanup(now);
+      if (previous) this.revokeApprovals(previous);
       this.sql("DELETE FROM login_session WHERE digest=?", previous);
       this.sql("INSERT INTO login_session VALUES(?,?,?,?,?)", digest, identity.user, subject, now, now+lifetime);
       return true;
@@ -64,6 +67,7 @@ export class Sessions {
   }
   revoke(digest, all) {
     this.tx(() => {
+      this.revokeApprovals(all ? null : digest);
       if (!all) return this.sql("DELETE FROM login_session WHERE digest=?", digest);
       this.sql("UPDATE login_control SET epoch=epoch+1");
       this.sql("DELETE FROM login_session");

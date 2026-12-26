@@ -1,4 +1,6 @@
-import { Store, secure } from "./router.js";
+import { api } from "./api.js";
+import { identity } from "./policy.js";
+import { Store, secure, icon } from "./router.js";
 import { callback, authorizeURL, hash, previewOrigin, random, verifyOwner } from "./oauth.js";
 import { Sessions, lifetime } from "./sessions.js";
 
@@ -37,11 +39,20 @@ async function readProof(request) {
   return /^proof=[\w-]{43}$/.test(form) ? form.slice(6) : null;
 }
 
+const loginStyle = `
+  *{box-sizing:border-box}body{display:grid;place-items:center;min-height:100svh;margin:0;
+  background:radial-gradient(ellipse at top,#163337,#0b0f16 65%);color:#eff4fc;font:16px/1.6 system-ui}
+  main{background:#141b26;border:1px solid #283343;border-radius:20px;padding:clamp(24px,6vw,48px);width:min(90%,420px)}
+  small{color:#66e4ce;letter-spacing:2px}h1{margin:12px 0 0;letter-spacing:-1px}
+  p{color:#bdcada;margin:6px 0 24px}button{background:#66e4ce;color:#091820;border:0;border-radius:10px;
+  padding:14px;width:100%;font:inherit;font-weight:650;cursor:pointer}button:focus-visible{outline:3px solid white}
+`;
 function loginPage(token) {
   return new Response(`<!doctype html><html lang="de"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark"><title>Second Brain · Anmeldung</title>
-    <main><h1>Second Brain</h1><p>Private Vorschau · Nur synthetische Testdaten</p>
+    <style>${loginStyle}</style>
+    <main><small>PRIVATE VORSCHAU</small><h1>Second Brain</h1><p>Lokale KI-Simulation · Nur öffentliche oder synthetische Testdaten</p>
     <form method="post" action="/auth/github/start">
     <input type="hidden" name="proof" value="${token}">
     <button>Mit GitHub anmelden</button></form></main></html>`,
@@ -52,7 +63,7 @@ export class PreviewStore extends Store {
   constructor(ctx, env) {
     super(ctx);
     this.env = env;
-    this.sessions = new Sessions(ctx.storage);
+    this.sessions = new Sessions(ctx.storage, id=>this.ledger.revoke(id));
     this.storage = ctx.storage;
   }
   async fetch(request) {
@@ -67,6 +78,7 @@ export class PreviewStore extends Store {
     const sid = cookie(request, sessionName);
     const sessions = this.sessions;
 
+    if (path === "/favicon.ico" && method === "GET") return icon();
     if (path === "/login" && method === "GET") {
       const nonce = random(), proof = random();
       if (!sessions.issue(await hash("browser:"+nonce), "form", await hash(proof))) return deny(429);
@@ -117,7 +129,8 @@ export class PreviewStore extends Store {
       for (const key of ["origin", "content-type"]) {
         if (request.headers.has(key)) headers.set(key, request.headers.get(key));
       }
-      return super.fetch(new Request(request, { headers }));
+      const actor = {...identity, session:digest, valid:()=>sessions.check(digest,subject)};
+      return api(new Request(request, { headers }),this.ledger,actor);
     }
     return method === "GET" || method === "HEAD" ? new Response(null,{status:204}) : deny();
   }
@@ -135,17 +148,28 @@ async function handle(request, env) {
   return env.ASSETS.fetch(asset);
 }
 
+function apiError(request,status) {
+  if (!new URL(request.url).pathname.startsWith("/api/")) return deny(status);
+  return Response.json({error:status === 401 ? "Anmeldung erforderlich" :
+    status === 403 ? "Zugriff verweigert" : "Dienst nicht verfügbar"}, {status});
+}
+
 export default {
   async fetch(request, env) {
     try {
-      const response = secure(await handle(request, env));
+      const raw = await handle(request, env);
+      const response = secure(raw.status >= 400 && !raw.body ? apiError(request,raw.status) : raw);
       // Chromium sends Origin: null on form POSTs from no-referrer documents.
       if (response.status === 200 && new URL(request.url).pathname === "/login") {
         response.headers.set("Referrer-Policy", "same-origin");
+        const styleHash = await hash(loginStyle);
+        const base64 = styleHash.replaceAll("-", "+").replaceAll("_", "/") + "=";
+        response.headers.set("Content-Security-Policy",
+          response.headers.get("Content-Security-Policy")+"; style-src 'sha256-"+base64+"'");
       }
       return response;
     } catch {
-      return secure(deny(503));
+      return secure(apiError(request,503));
     }
   }
 };

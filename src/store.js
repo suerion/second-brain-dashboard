@@ -1,5 +1,12 @@
 import { create, digest, execute } from "./agent.js";
-import { check, authorize, reserve, day, limits } from "./policy.js";
+import { adapter } from "./adapters/registry.js";
+import { check, authorize, reserve, limits, loopback, verify } from "./policy.js";
+import { migrate, budget, report, reserveUsage, finishUsage, history } from "./usage.js";
+
+const scope = "json_extract(data,'$.user')=? AND json_extract(data,'$.project')=?";
+
+const openGrant = "SELECT a.*,s.session FROM approvals a JOIN approval_session s USING(digest) WHERE a.used=0";
+
 export class Ledger {
   constructor(storage) {
     this.storage = storage;
@@ -14,27 +21,74 @@ export class Ledger {
       CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY,task TEXT,title TEXT,status TEXT,time INTEGER);
       CREATE INDEX IF NOT EXISTS history ON events(task,seq);
     `);
-    // A previous instance stopped between reservation and completion.
     storage.transactionSync(() => {
-      for (const row of this.sql("SELECT task,n FROM attempts WHERE status='dispatching'")) {
-        this.sql("UPDATE attempts SET status='unconfirmed' WHERE task=? AND n=?", row.task, row.n);
-        this.save({ ...this.get(row.task), status: "unconfirmed" });
-      }
+      migrate(this.sql);
+      this.recover(true);
     });
   }
+  retireGrants(id) {
+    this.sql("DELETE FROM approval_session WHERE digest IN (SELECT digest FROM approvals WHERE task=? AND used=0)",id);
+    this.sql("UPDATE approvals SET used=1 WHERE task=? AND used=0",id);
+  }
+  // Inside the same transaction as logout, session replacement or expiry.
+  revoke(session) {
+    for (const {task} of this.sql(openGrant+" AND (s.session=? OR ? IS NULL)",session,session)) {
+      const t = this.get(task);
+      this.retireGrants(task);
+      if (t.status === "approved") {
+        t.status = "expired";
+        t.version++;
+        this.save(t);
+      }
+    }
+  }
+  recover(restart = false) {
+    if (restart) {
+      // v1 can mark interrupted attempts unconfirmed without closing their v2 journal rows.
+      this.sql("UPDATE attempt_usage SET finished=? WHERE finished IS NULL AND EXISTS ("+
+        "SELECT 1 FROM attempts a WHERE a.task=attempt_usage.task AND a.n=attempt_usage.n AND a.status='unconfirmed')",
+        Date.now());
+    }
+    const cutoff = restart ? Number.MAX_SAFE_INTEGER : Date.now()-60000;
+    // A v1 attempt has no attempt_usage row and must also fail closed.
+    for (const {task,n} of this.sql(
+      "SELECT a.task,a.n FROM attempts a LEFT JOIN attempt_usage u USING(task,n) "+
+      "WHERE a.status='dispatching' AND (u.started IS NULL OR u.started<=?)",cutoff)) {
+      this.complete(task,n,{status:"unconfirmed"});
+    }
+  }
+  complete(id,n,outcome) {
+    const t = this.get(id);
+    check(t.count === n && t.status === "dispatching","Versuch bereits abgeschlossen");
+    t.status = outcome.status;
+    if (outcome.result) {
+      t.result = outcome.result;
+      t.finish = outcome.finish ?? "stop";
+    }
+    finishUsage(this.sql,t,outcome,Date.now());
+    this.sql("UPDATE attempts SET status=? WHERE task=? AND n=?",t.status,id,n);
+    this.save(t);
+    return t;
+  }
   usage(now) {
-    return { ...this.sql("SELECT calls,tokens FROM usage WHERE day=?", day(now))[0] || { calls: 0, tokens: 0 }, limits };
+    return report(this.sql,now);
   }
   save(t) {
     this.sql("INSERT INTO tasks VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", t.id, JSON.stringify(t));
-    this.sql("INSERT INTO events(task,title,status,time) VALUES(?,?,?,?)", t.id, t.title, t.status, Date.now());
+    this.sql("INSERT INTO events(task,title,status,time) VALUES(?,?,?,?)", t.id,
+      t.template == null ? "Freitext · "+t.id.slice(0,8) : t.title,t.status,Date.now());
   }
   read(row) {
     check(row, "Auftrag unbekannt", 404);
     const t = JSON.parse(row.data);
-    if (t.status === "approved" && t.expires <= Date.now()) {
+    if (t.status !== "approved") t.mode ??= "mock";
+    if (t.status === "approved" && (t.expires <= Date.now() || !t.mode ||
+        !this.sql(openGrant+" AND a.task=?",t.id).length)) {
+      // v1 approvals have no session binding. Keep their history but never use them.
+      this.retireGrants(t.id);
       t.status = "expired";
       t.version++;
+      t.mode ??= "mock";
       this.save(t);
     }
     return t;
@@ -42,61 +96,91 @@ export class Ledger {
   get(id) {
     return this.read(this.sql("SELECT data FROM tasks WHERE id=?", id)[0]);
   }
-  async handle(action, id, body, offset) {
+  async handle(action, id, body, offset=0, actor=loopback) {
     const sql = this.sql;
-    if (action === "usage") return this.usage(Date.now());
-    if (action === "events") return sql("SELECT * FROM events ORDER BY seq DESC LIMIT 25 OFFSET ?", offset);
-    if (action === "tasks") return sql("SELECT data FROM tasks ORDER BY rowid DESC LIMIT 25 OFFSET ?", offset).map((r) => this.read(r));
+    verify(actor);
+    this.storage.transactionSync(() => this.recover());
+    const owner = [actor.user, actor.project];
+    if (action === "usage") {
+      const attempts = sql("SELECT u.*,a.status FROM attempt_usage u JOIN attempts a USING(task,n) "+
+        "JOIN tasks ON tasks.id=u.task WHERE "+scope+" ORDER BY u.started DESC,u.rowid DESC LIMIT 25 OFFSET ?",...owner,offset);
+      return {...this.usage(Date.now()),attempts};
+    }
+    if (action === "events") return sql("SELECT events.* FROM events JOIN tasks ON tasks.id=events.task WHERE "+
+      scope+" ORDER BY seq DESC LIMIT 25 OFFSET ?",...owner,offset);
+    if (action === "tasks") return sql("SELECT data FROM tasks WHERE "+scope+" ORDER BY rowid DESC LIMIT 25 OFFSET ?",...owner,offset)
+      .map(row => {
+        const t = this.read(row);
+        verify(actor,t);
+        return {id:t.id,title:t.title,model:t.model,status:t.status};
+      });
     if (action === "overview") return sql(`SELECT CASE
-      WHEN json_extract(data,'$.status')='approved' AND json_extract(data,'$.expires')<=? THEN 'expired'
-      ELSE json_extract(data,'$.status') END status,count(*) n FROM tasks GROUP BY status`, Date.now());
+      WHEN json_extract(data,'$.status')='approved' AND
+        (json_extract(data,'$.expires')<=? OR json_extract(data,'$.mode') IS NULL OR
+        NOT EXISTS (${openGrant} AND a.task=tasks.id)) THEN 'expired'
+      ELSE json_extract(data,'$.status') END status,count(*) n FROM tasks WHERE ${scope} GROUP BY status`,Date.now(),...owner);
     if (action === "create") {
-      const task2 = create(body);
-      this.storage.transactionSync(() => this.save(task2));
-      return task2;
+      const task = create(body, actor);
+      this.storage.transactionSync(() => this.save(task));
+      return task;
     }
     const snapshot = this.get(id);
+    verify(actor,snapshot);
     const hash = await digest(snapshot);
-    if (action === "details" || action === "export") return {
-      ...snapshot,
-      digest: hash,
-      events: sql("SELECT * FROM events WHERE task=? ORDER BY seq", id)
-    };
-    // No await inside the reservation. Recheck persisted input after async hashing.
     const task = this.storage.transactionSync(() => {
       const now = Date.now();
       const t = this.get(id);
-      check(JSON.stringify(t) === JSON.stringify(snapshot), "Auftrag wurde geändert");
-      authorize(t, action);
-      if (action !== "review") check(hash === body.digest, "Auftrag stimmt nicht überein");
+      verify(actor,t);
+      check(JSON.stringify(t) === JSON.stringify(snapshot),"Auftrag wurde geändert");
+      if (action === "details" || action === "export") return {
+        ...t, digest:hash, attempts:history(sql,id),
+        events:sql("SELECT * FROM events WHERE task=? ORDER BY seq",id)
+      };
+      authorize(t,action);
+      check(hash === body.digest,"Auftrag stimmt nicht überein");
+      if (action === "revise") {
+        check(t.template == null && t.provider === body.provider,"Neue Aufgabe erforderlich");
+        this.retireGrants(id);
+        const next = {...create(body,actor),id,version:t.version+1,count:t.count};
+        this.save(next);
+        return next;
+      }
       if (action === "approval") {
         t.status = body.accept ? "approved" : "rejected";
         if (body.accept) {
+          t.mode ??= "mock";
           t.expires = now + limits.ttl;
-          sql("INSERT INTO approvals VALUES(?,?,?,0)", id, hash, t.expires);
+          sql("INSERT INTO approvals(task,digest,expires,used) VALUES(?,?,?,0)",id,hash,t.expires);
+          sql("INSERT INTO approval_session(digest,session) VALUES(?,?)",hash,actor.session);
         }
       } else if (action === "review") {
         t.status = body.accept ? "accepted" : "declined";
       } else {
-        const grant = sql("SELECT * FROM approvals WHERE task=? AND digest=?", id, hash)[0];
-        reserve(t, grant, hash, this.usage(now), now);
-        sql("UPDATE approvals SET used=1 WHERE digest=?", hash);
-        sql("INSERT INTO usage VALUES(?,1,?) ON CONFLICT(day) DO UPDATE SET calls=calls+1,tokens=tokens+excluded.tokens", day(now), t.budget);
+        const grant = sql(openGrant+" AND a.task=? AND a.digest=?",id,hash)[0];
+        check(grant?.session === actor.session,"Freigabe gehört zu anderer Sitzung",403);
+        const pool = adapter(t).mode;
+        reserve(t,grant,hash,budget(sql,pool,now),now);
+        this.retireGrants(id);
         t.status = "dispatching";
-        sql("INSERT INTO attempts VALUES(?,?,?,?)", id, ++t.count, hash, t.status);
+        sql("INSERT INTO attempts(task,n,digest,status) VALUES(?,?,?,?)",id,++t.count,hash,t.status);
+        reserveUsage(sql,t,now);
       }
       this.save(t);
       return t;
     });
-    if (action === "run") {
-      await this.storage.sync();
-      const outcome = execute(task);
-      this.storage.transactionSync(() => {
-        Object.assign(task, outcome);
-        sql("UPDATE attempts SET status=? WHERE task=? AND n=?", task.status, id, task.count);
-        this.save(task);
-      });
+    if (action !== "run") return task;
+    await this.storage.sync();
+    // Revocation or recovery during sync cannot start a late dispatch.
+    const current = this.get(id);
+    check(current.status === "dispatching" && current.count === task.count);
+    if (!actor.valid()) {
+      this.storage.transactionSync(() => this.complete(id,task.count,{status:"failed"}));
+      check(false,"Sitzung ungültig",401);
     }
-    return task;
+    // Never hold the SQL transaction open across the adapter boundary.
+    const outcome = await execute(task);
+    const result = this.storage.transactionSync(() => this.complete(id,task.count,outcome));
+    verify(actor);
+    return result;
   }
 }

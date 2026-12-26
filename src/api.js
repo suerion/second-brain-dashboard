@@ -1,12 +1,12 @@
 import { schemas } from "./contracts.js";
-import { check, Problem } from "./policy.js";
+import { check, Problem, verify } from "./policy.js";
 import { templates, scenarios } from "./fixtures.js";
-import { provider } from "./adapters/registry.js";
-import { markdown } from "./export.js";
-export async function api(request, ledger) {
+import { provider, catalog } from "./adapters/registry.js";
+import { markdown, filename } from "./export.js";
+export async function api(request, ledger, actor) {
   try {
     const url = new URL(request.url);
-    const route = url.pathname.match(/^\/api\/(tasks|usage|overview|events|providers)(?:\/([a-f0-9-]{36})(?:\/(approval|run|review|export))?)?$/);
+    const route = url.pathname.match(/^\/api\/(tasks|usage|overview|events|providers)(?:\/([a-f0-9-]{36})(?:\/(revise|approval|run|review|export))?)?$/);
     check(route && (!route[2] || route[1] === "tasks"), "Unbekannter Pfad", 404);
     const [, path, id, operation] = route;
     const action = operation || (id ? "details" : path === "tasks" && request.method === "POST" ? "create" : path);
@@ -31,15 +31,19 @@ export async function api(request, ledger) {
         chunks.push(value);
       }
       const bytes = await new Blob(chunks).arrayBuffer();
-      const parsed = schema.safeParse(JSON.parse(new TextDecoder().decode(bytes)));
+      let data;
+      try { data = JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)); }
+      catch { throw new Problem("Ungültiges JSON",400); }
+      const parsed = schema.safeParse(data);
       check(parsed.success, "Ungültige Eingabe", 400);
       body = parsed.data;
     }
-    if (action === "providers") return Response.json({ ...provider, templates: templates.map(([title, input]) => ({ title, input })), scenarios });
+    verify(actor);
+    if (action === "providers") return Response.json({ ...provider, catalog, live:false, templates: templates.map(([title, input]) => ({ title, input })), scenarios });
     const offset = Number(url.searchParams.get("offset") || 0);
     check(Number.isSafeInteger(offset) && offset >= 0, "Ungültige Position", 400);
-    const data = await ledger.handle(action, id, body, offset);
-    if (action === "export") return new Response(markdown(data), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Content-Disposition": 'attachment; filename="' + id + '.md"' } });
+    const data = await ledger.handle(action, id, body, offset, actor);
+    if (action === "export") return new Response(markdown(data), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Content-Disposition": 'attachment; filename="' + filename(data) + '"' } });
     return Response.json(data);
   } catch (e) {
     if (e instanceof Problem) return Response.json({ error: e.message }, { status: e.status });

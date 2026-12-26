@@ -107,7 +107,8 @@ test("no public assets, history, export or API",async t=>{
   for (const p of ["/styles.css","/app.js","/api/events","/api/tasks","/api/tasks/id/export","/other"]) {
     const r=await send(p);
     assert.equal(r.status,401);
-    assert.equal(await r.text(),"");
+    if (p.startsWith("/api/")) assert.deepEqual(await r.json(),{error:"Anmeldung erforderlich"});
+    else assert.equal(await r.text(),"");
     assert.equal(r.headers.get("cache-control"),"no-store");
   }
   assert.equal(git.assets,0);
@@ -295,3 +296,50 @@ if (process.env.TEST_LOGIN_BROWSER === "1") {
     assert.equal((await exited)[0], 0);
   });
 }
+
+test("owner session binds grants, logout invalidates them and protected exports stay private", async t => {
+  const {login,send,git,db} = setup(t);
+  const a = await login(), b = await login();
+  const post = (who,path,body) => send(path,who.sid,body,who.csrf);
+  const draft = {provider:"groq", title:"Test", input:"Sortiere drei Farben", output:256,
+    classification:"synthetic", scenario:"success"};
+  const path = "/api/tasks/"+(await (await post(a,"/api/tasks",draft)).json()).id;
+  const details = async who => (await send(path,who.sid)).json();
+  const {digest} = await details(a);
+  assert.equal((await send(path+"/approval",a.sid,{accept:true,digest})).status,403);
+  assert.equal((await post(a,path+"/approval",{accept:true,digest})).status,200);
+  assert.equal((await post(b,path+"/run",{digest})).status,403);
+  assert.equal((await post(a,"/api/logout",{})).status,200);
+  assert.equal((await post(a,path+"/run",{digest})).status,401);
+  const next = await details(b);
+  assert.equal(next.status,"expired");
+  assert.notEqual(next.digest,digest);
+  assert.equal((await post(b,path+"/approval",{accept:true,digest:next.digest})).status,200);
+  assert.equal((await post(b,path+"/run",{digest:next.digest})).status,200);
+  assert.equal((await send(path+"/export",a.sid)).status,401);
+  assert.equal((await send(path+"/export",b.sid)).status,200);
+  assert.equal(db.prepare("SELECT count(*) n FROM attempts").get().n,1);
+  assert.equal(git.calls,2);
+});
+
+test("rotation and global logout invalidate pending authorizations, JSON on API errors", async t => {
+  const {login,send} = setup(t);
+  let a = await login();
+  const path = "/api/tasks/"+(await (await send("/api/tasks",a.sid,
+    {template:0,budget:500,scenario:"success"},a.csrf)).json()).id;
+  const get = async () => (await send(path,a.sid)).json();
+  for (const all of [false,true]) {
+    const {digest} = await get();
+    assert.equal((await send(path+"/approval",a.sid,{digest,accept:true},a.csrf)).status,200);
+    if (all) await send("/api/logout-all",a.sid,{},a.csrf);
+    a = await login(all ? "" : a.sid);
+    assert.equal((await get()).status,"expired");
+  }
+  for (const [url,code] of [["/api/overview",200],["/api/unknown",404]]) {
+    const r = await send(url,a.sid);
+    assert.equal(r.status,code);
+    assert.equal(r.headers.get("x-dashboard-version"),"0.2.0");
+    assert.match(r.headers.get("content-type"),/application\/json/);
+  }
+  assert.equal((await send("/favicon.ico")).status,200);
+});

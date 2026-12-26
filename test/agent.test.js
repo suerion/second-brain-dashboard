@@ -6,7 +6,7 @@ test("T09 T10 binding", async () => {
   for (const key of Object.keys(t).filter((k) => k !== "status"))
     assert.notEqual(await digest(t), await digest({ ...t, [key]: "changed" }), key);
 });
-test("T15 T16 T17 T29 local only", () => {
+test("T15 T16 T17 T29 local only", async () => {
   const original = global.fetch;
   let calls = 0;
   global.fetch = () => {
@@ -15,8 +15,8 @@ test("T15 T16 T17 T29 local only", () => {
   };
   try {
     for (const scenario of ["failed", "limited", "unconfirmed"])
-      assert.equal(execute({ ...t, scenario }).status, scenario);
-    assert.equal(execute(t).status, "review");
+      assert.equal((await execute({ ...t, scenario })).status, scenario);
+    assert.equal((await execute(t)).status, "review");
     assert.equal(calls, 0);
   } finally {
     global.fetch = original;

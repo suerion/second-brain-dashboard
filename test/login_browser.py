@@ -38,6 +38,7 @@ with sync_playwright() as playwright:
     page.route("**/*", intercept)
     page.goto(origin + "/login")
     assert not page.evaluate("document.cookie")
+    assert page.locator("button").evaluate("b=>getComputedStyle(b).backgroundColor") == "rgb(102, 228, 206)"
     page.get_by_role("button", name="Mit GitHub anmelden").click()
     page.wait_for_url(github + "?**")
     assert page.locator("body").inner_text() == "Mock GitHub"

@@ -311,3 +311,35 @@ pre {
     padding: 16px;
   }
 }
+input, textarea {
+  display:block;
+  width:100%;
+  margin:6px 0 12px;
+  padding:12px;
+  font:inherit;
+  color:inherit;
+  background:var(--base);
+  border:1px solid #526782;
+  border-radius:9px;
+}
+textarea { min-height:130px; resize:vertical; }
+button:disabled { opacity:.55; cursor:not-allowed; }
+.usage-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+.usage-grid article { margin:0; }
+article, .layout > div, .row span { min-width:0; }
+article, dialog, [role=alert] { overflow-wrap:anywhere; }
+article small, dialog small { display:block; margin:6px 0; }
+h3 { font-size:14px; color:var(--mint); margin:16px 0 0; }
+@media(max-width:430px) {
+  nav { display:grid; grid-template-columns:1fr 1fr; }
+  section, .row { flex-wrap:wrap; gap:8px; }
+}
+
+.journal { grid-column:1/-1; }
+dialog section h2 { flex:1; min-width:0; }
+@media(min-width:761px) {
+  nav button { padding-inline:10px; font-size:14px; }
+}
+@media(max-width:940px) {
+  .usage-grid { grid-template-columns:1fr; }
+}

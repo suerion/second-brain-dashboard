@@ -1,9 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Ledger } from "../src/store.js";
 const input = { template: 0, budget: 500, scenario: "success" };
@@ -39,9 +39,10 @@ test("T26 forced SQL rollback after reservation", async () => {
   assert.equal(ledger.usage(Date.now()).calls, 0);
   assert.equal(db.prepare("SELECT used FROM approvals").get().used, 0);
   assert.equal(ledger.get(id).status, "approved");
+  assert.equal(db.prepare("SELECT count(*) n FROM approval_session WHERE digest=?").get(digest).n,1);
   db.close();
 });
-test("T06–T07 T11–T18 T23–T25 local Wrangler with restart", { timeout: 9e4 }, async (t) => {
+function localWorker(t) {
   mkdirSync(".wrangler", { recursive: true });
   const dir = mkdtempSync(".wrangler/test-");
   const port = 18e3 + Math.floor(Math.random() * 9e3);
@@ -66,8 +67,8 @@ test("T06–T07 T11–T18 T23–T25 local Wrangler with restart", { timeout: 9e4
     }
   }
   t.after(stop);
-  async function start() {
-    child = spawn("node_modules/.bin/wrangler", ["dev", "--config", "wrangler.local.jsonc", "--local", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0", "--persist-to", dir, "--no-show-interactive-dev-session"], {
+  async function start(config = "wrangler.local.jsonc") {
+    child = spawn("node_modules/.bin/wrangler", ["dev", "--config", config, "--local", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", "0", "--persist-to", dir, "--no-show-interactive-dev-session"], {
       detached: true,
       stdio: "ignore",
       env: { ...process.env, WRANGLER_SEND_METRICS: "false" }
@@ -79,11 +80,16 @@ test("T06–T07 T11–T18 T23–T25 local Wrangler with restart", { timeout: 9e4
     }
     throw Error("Wrangler timeout");
   }
+  return {start, stop, send, call};
+}
+
+test("T06–T07 T11–T18 T23–T25 local Wrangler with restart", { timeout: 9e4 }, async (t) => {
+  const {start,stop,send,call} = localWorker(t);
   await start();
   const path = "tasks/" + (await call("tasks", input)).id;
   const { digest } = await call(path);
   assert.equal((await send(path + "/run", { digest })).status, 409);
-  assert.equal((await send(path + "/review", { accept: true })).status, 409);
+  assert.equal((await send(path + "/review", { accept: true, digest })).status, 409);
   assert.equal((await send(path + "/approval", { digest: "0".repeat(64), accept: true })).status, 409);
   for (const [op, data] of [["approval", { digest, accept: true }], ["run", { digest }]]) {
     const responses = await Promise.all(Array.from({ length: 8 }, () => send(path + "/" + op, data)));
@@ -91,12 +97,26 @@ test("T06–T07 T11–T18 T23–T25 local Wrangler with restart", { timeout: 9e4
     assert.equal(responses.filter((r) => r.status === 409).length, 7);
   }
   assert.equal((await call("usage")).calls, 1);
-  await call(path + "/review", { accept: true });
+  await call(path + "/review", { accept: true, digest:(await call(path)).digest });
+  const free = "tasks/"+(await call("tasks",{provider:"groq",title:"Beispiel",input:"Prüfe Äpfel",
+    output:256,classification:"public",scenario:"success"})).id;
+  const grant = {digest:(await call(free)).digest};
+  assert.equal((await send(free+"/run",grant)).status,409);
+  await call(free+"/approval",{...grant,accept:true});
+  const runs = await Promise.all(Array.from({length:8},()=>send(free+"/run",grant)));
+  assert.equal(runs.filter(r=>r.status===200).length,1);
+  assert.equal(runs.filter(r=>r.status===409).length,7);
+  const freeResult = await call(free);
+  assert.equal(freeResult.status,"review");
+  assert.equal(freeResult.attempts[0].quality,"reported");
+  assert.equal((await call("usage")).fixture.calls,1);
   const before = await call(path);
   assert.deepEqual(before.events.map((e) => e.status), ["pending", "approved", "dispatching", "review", "accepted"]);
   await stop();
   await start();
   assert.deepEqual(await call(path), before);
+  assert.deepEqual(await call(free), freeResult);
+  assert.equal((await call("usage")).fixture.total,freeResult.attempts[0].total);
   assert.equal((await call("usage")).tokens, 500);
   assert.equal((await send(path + "/run", { digest })).status, 409);
   for (const scenario of ["failed", "limited", "unconfirmed"]) {
@@ -169,3 +189,58 @@ test("Interrupted dispatch becomes unconfirmed on initialization", async () => {
   await assert.rejects(recovered.handle("run", id, { digest }));
   db.close();
 });
+
+// Requires the pinned Git object. Never fetch history or change the checkout.
+if (process.env.TEST_ROLLBACK === "1") {
+  test("K1: real v1 -> v2 -> v1 -> v2 on one local SQLite object", {timeout:120000}, async t=>{
+    const {start,stop,call,send} = localWorker(t);
+    const base = "c79b9a3a91e554c06919c53524929da3a86cfc3c";
+    const dir = mkdtempSync(".wrangler/rollback-");
+    mkdirSync(dir+"/src/adapters",{recursive:true});
+    mkdirSync(dir+"/public");
+    const modules = execFileSync("git",["ls-tree","-r","--name-only",base,"--","src"],{encoding:"utf8"});
+    for (const file of ["wrangler.local.jsonc","public/index.html",...modules.trim().split("\n")])
+      writeFileSync(dir+"/"+file,execFileSync("git",["show",base+":"+file]));
+    const legacy = dir+"/wrangler.local.jsonc";
+    const create = async body => "tasks/"+(await call("tasks",body)).id;
+    const approve = async path => {
+      const digest = (await call(path)).digest;
+      await call(path+"/approval",{digest,accept:true});
+      return {digest};
+    };
+
+    await start(legacy);
+    const old = await create(input);
+    const unbound = await approve(old);
+    await stop();
+
+    await start();
+    assert.equal((await call(old)).status,"expired");
+    assert.equal((await send(old+"/run",unbound)).status,409);
+    const free = await create({provider:"groq",title:"Task-Verteilung",input:"Was ist ein Bearer Token?",
+      output:256,classification:"public",scenario:"success"});
+    await call(free+"/run",await approve(free));
+    const before = await call(free);
+    assert.equal(before.status,"review");
+    const handback = await create(input);
+    await stop();
+
+    await start(legacy);
+    assert.equal((await call(old)).status,"expired");
+    const fresh = await create(input);
+    assert.equal((await call(fresh+"/run",await approve(fresh))).status,"review");
+    const other = await approve(handback);
+    await stop();
+
+    await start();
+    assert.deepEqual(await call(free),before);
+    assert.equal((await call(fresh)).status,"review");
+    assert.equal((await call(handback)).status,"expired");
+    assert.equal((await send(handback+"/run",other)).status,409);
+    assert.equal((await call(handback+"/run",await approve(handback))).status,"review");
+    const usage = await call("usage");
+    assert.equal(usage.calls,2);
+    assert.equal(usage.fixture.calls,1);
+    assert.equal(usage.fixture.total,before.attempts[0].total);
+  });
+}
