@@ -4,6 +4,12 @@ All completed, approved project changes are recorded here. Planned work is not l
 
 ## Unreleased
 
+### 2026-12-26 | OAuth callback runtime compatibility
+
+- Enabled `fetch_redirect_error` in wrangler.jsonc after a reported HTTP 503 following GitHub authorization. Documented this recurring compatibility issue in README.md.
+- Added test/oauth-runtime.test.js. Before the fix, native workerd fetch threw an invalid redirect error in verifyOwner. With the flag, the simulated exchange accepted the owner and rejected another ID. Node fetch mocks alone missed this failure.
+- All 49 tests passed with Chromium enabled. Wrangler dry-run passed. Live callback verification remains pending.
+
 ### 2026-12-26 | Recurring browser form failure during OAuth sign-in
 
 - A previously encountered browser form issue recurred at POST /auth/github/start. Chromium reproduced HTTP 403 before the fix. The original tests supplied Origin themselves.

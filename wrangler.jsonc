@@ -2,6 +2,7 @@
   "name": "second-brain-dashboard-preview",
   "main": "src/preview.js",
   "compatibility_date": "2026-04-01",
+  "compatibility_flags": ["fetch_redirect_error"],
   "keep_vars": true,
   "workers_dev": false,
   "preview_urls": false,

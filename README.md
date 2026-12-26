@@ -38,6 +38,8 @@ Zod is MIT licensed. Wrangler is a development dependency under MIT OR Apache-2.
 
 ## GitHub OAuth preview candidate
 
+At the preview compatibility date (2026-04-01), both GitHub requests require `fetch_redirect_error` for `redirect: "error"`. Keep redirects blocked. Without the flag, workerd throws before the token request can leave the Worker and the callback can return HTTP 503. The default test suite runs the real OAuth exchange code in workerd with a local substitute for GitHub. Run this check alongside the Chromium form test before deployment.
+
 Only the successful login form uses `Referrer-Policy: same-origin`. Chromium can send `Origin: null` when submitting a form under `no-referrer`, which fails the strict origin check. Keep `no-referrer` on redirects, errors and callback responses.
 
 Before preview releases, run `TEST_LOGIN_BROWSER=1 npm test` in the isolated Linux environment with Python 3, Playwright and /usr/bin/chromium. This adds a browser test to the standard suite. It submits the actual form through the in-memory Worker fixture and intercepts the GitHub redirect locally. Synthetic POST tests alone can miss browser-generated header changes.
