@@ -38,7 +38,7 @@ async function guard(fn) {
 }
 let csrf;
 const api = (path, data) => request(path, data, csrf);
-let page = 0, offset = 0, config, configError, usage;
+let page = 0, offset = 0, config, configError;
 const nav = [...document.querySelectorAll("nav button")];
 const stamp = (time) => new Date(time).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
 function rows(items, events = false) {
@@ -70,7 +70,6 @@ async function render() {
     const [stats, u, tasks, events] = view === 3 ? [null,await read("usage?offset="+start)] :
       await Promise.all(["overview","usage","tasks","events"].map(read));
     if (page !== view || offset !== start) return;
-    usage = u;
     $("[role=alert]").textContent = errors.join(" ");
     $("#refresh").hidden = !errors.length;
     const count = (...states) => stats == null ? "?" : stats.reduce((n, r) => n + (!states.length || states.includes(r.status) ? r.n : 0), 0);
@@ -80,7 +79,7 @@ async function render() {
       metric.append(el("small", title), el("em", n));
       grid.append(metric);
     }
-    const cards = u ? usageCards(u,card,el,stamp,view===0) : [card("Nutzung unbekannt")];
+    const cards = u ? usageCards(u,card,el,stamp,view===0,csrf ? unlockButton : null) : [card("Nutzung unbekannt")];
     if (view === 3) {
       root.className = "usage-grid";
       root.append(...cards);
@@ -211,8 +210,27 @@ function form(previous) {
   kind.onchange = refresh;
   refresh();
 }
+function unlockButton(q) {
+  return button("Sperre prüfen", () => {
+    open("Groq-Tests entsperren?");
+    panel.append(el("p",q.blocked+" · "+stamp(q.updated),"limited"),
+      el("p","Alle offenen Groq-Freigaben verfallen. Budgets, Reservierungen und Wartezeiten bleiben erhalten."),
+      el("p","Es startet kein Auftrag. Die Entsperrung wird protokolliert."));
+    const actions = el("div","","pair");
+    actions.append(button("Abbrechen",()=>modal.close()),
+      button("Geprüft und entsperren",async ()=>{
+        await api("usage/unlock",{confirmed:true,blockedAt:q.updated,previous:q.lastUnlock?.seq ?? 0});
+        modal.close();
+        await render();
+      },"primary"));
+    panel.append(actions);
+  });
+}
+
 async function details(id) {
-  const path = "tasks/" + id, t = await api(path);
+  const path = "tasks/" + id;
+  // Always refresh, including when opening from tasks or events. Never reuse stale budget data.
+  const [t,usage] = await Promise.all([api(path),api("usage").catch(()=>null)]);
   open(t.title);
   panel.append(
     el("b", labels[t.status], t.status),
@@ -223,6 +241,8 @@ async function details(id) {
   panel.append(el("small","Version "+t.version+" · "+(t.classification === "public" ? "Öffentlich" : "Synthetisch")+
     " · "+(t.output ? "Ausgabe bis "+t.output+" Token · " : "")+"Simulation · 0 €"),
     el("p",t.mode === "fixture" ? "Groq-Test · Nur der angezeigte Text geht an die lokale Simulation." : "Lokale Verarbeitung ohne KI-Versand."));
+  if (t.failure === "empty_response")
+    panel.append(el("p","Die bestätigte Antwort enthielt keinen Text. Ein neuer Versuch benötigt eine neue Freigabe.","failed"));
   if (t.result) panel.append(el("h2", "Testergebnis"+(t.finish === "length" ? " · gekürzt" : "")), el("pre", t.result));
   for (const a of t.attempts) panel.append(el("small","Versuch "+a.n+" · "+attemptLabel(a.status)+
     " · "+(a.reserved ?? t.budget)+" reserviert · "+total(a)));
@@ -237,6 +257,8 @@ async function details(id) {
   }
   const digest = t.digest;
   const pool = t.mode === "fixture" ? usage?.fixture : usage;
+  if (pool) panel.append(el("small","Tagesbudget · "+pool.tokens+" / "+usage.limits.tokens+
+    " Token belegt · Stand "+stamp(usage.at)));
   let blocked;
   if (!config || !pool) blocked = "Anbieter oder Nutzung unbekannt. Ansicht neu laden.";
   else if (pool.calls >= usage.limits.calls || pool.tokens+t.budget > usage.limits.tokens)
@@ -244,7 +266,15 @@ async function details(id) {
   else if (t.mode === "fixture") {
     const q = usage.quota;
     if (q.blocked) blocked = q.blocked;
-    else if (q.nextStart > Date.now()) blocked = "Pause bis "+stamp(q.nextStart)+". Danach Ansicht neu laden.";
+    else if (q.nextStart > usage.at) blocked = "Pause bis "+stamp(q.nextStart)+". Danach Auftrag erneut öffnen.";
+    else for (const [key,need] of [["tpm",t.budget],["rpd",1]]) {
+      const rate = q.rate?.[key];
+      if (!rate || (rate.resetAt && rate.resetAt <= usage.at)) continue;
+      if (Math.min(rate.remaining ?? Infinity,rate.limit ?? Infinity) < need) {
+        blocked = "Anbieterlimit erreicht"+(rate.resetAt ? " bis "+stamp(rate.resetAt) : "")+".";
+        break;
+      }
+    }
   }
   if (config && t.template == null && t.count < 2 && ["pending","expired","limited","failed","approved"].includes(t.status))
     actions.append(button("Bearbeiten · Freigabe verwerfen",()=>form(t)));

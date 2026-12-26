@@ -1,7 +1,7 @@
 import { create, digest, execute } from "./agent.js";
 import { adapter } from "./adapters/registry.js";
 import { check, authorize, reserve, limits, loopback, verify } from "./policy.js";
-import { migrate, budget, report, reserveUsage, finishUsage, history } from "./usage.js";
+import { migrate, budget, report, reserveUsage, finishUsage, history, quota, unlockQuota } from "./usage.js";
 
 const scope = "json_extract(data,'$.user')=? AND json_extract(data,'$.project')=?";
 
@@ -23,6 +23,9 @@ export class Ledger {
     `);
     storage.transactionSync(() => {
       migrate(this.sql);
+      this.sql("CREATE TABLE IF NOT EXISTS quota_audit(seq INTEGER PRIMARY KEY, pool TEXT NOT NULL, "+
+        "actor TEXT NOT NULL, project TEXT NOT NULL, time INTEGER NOT NULL, blocked_at INTEGER NOT NULL, "+
+        "reason TEXT NOT NULL, revoked INTEGER NOT NULL)");
       this.recover(true);
     });
   }
@@ -41,6 +44,22 @@ export class Ledger {
         this.save(t);
       }
     }
+  }
+  unlock(actor, body) {
+    return this.storage.transactionSync(() => {
+      verify(actor);
+      check(actor.owner === true, "Eigentümersitzung erforderlich", 401);
+      check(actor.csrfVerified === true, "CSRF-Prüfung erforderlich", 403);
+      const grants = this.sql("SELECT DISTINCT task FROM approvals JOIN tasks ON tasks.id=approvals.task "+
+        "WHERE used=0 AND json_extract(data,'$.mode')='fixture' AND "+scope,actor.user,actor.project);
+      const result = unlockQuota(this.sql,actor,body,grants.length,Date.now());
+      for (const {task} of grants) {
+        this.retireGrants(task);
+        // read() expires unbound grants and advances the revision.
+        this.get(task);
+      }
+      return result;
+    });
   }
   recover(restart = false) {
     if (restart) {
@@ -61,6 +80,7 @@ export class Ledger {
     const t = this.get(id);
     check(t.count === n && t.status === "dispatching","Versuch bereits abgeschlossen");
     t.status = outcome.status;
+    if (outcome.failure) t.failure = outcome.failure;
     if (outcome.result) {
       t.result = outcome.result;
       t.finish = outcome.finish ?? "stop";
@@ -99,12 +119,13 @@ export class Ledger {
   async handle(action, id, body, offset=0, actor=loopback) {
     const sql = this.sql;
     verify(actor);
+    if (action === "unlock") return this.unlock(actor,body);
     this.storage.transactionSync(() => this.recover());
     const owner = [actor.user, actor.project];
     if (action === "usage") {
       const attempts = sql("SELECT u.*,a.status FROM attempt_usage u JOIN attempts a USING(task,n) "+
         "JOIN tasks ON tasks.id=u.task WHERE "+scope+" ORDER BY u.started DESC,u.rowid DESC LIMIT 25 OFFSET ?",...owner,offset);
-      return {...this.usage(Date.now()),attempts};
+      return {...this.usage(Date.now()),attempts,canUnlock:actor.owner === true};
     }
     if (action === "events") return sql("SELECT events.* FROM events JOIN tasks ON tasks.id=events.task WHERE "+
       scope+" ORDER BY seq DESC LIMIT 25 OFFSET ?",...owner,offset);
@@ -148,6 +169,7 @@ export class Ledger {
       if (action === "approval") {
         t.status = body.accept ? "approved" : "rejected";
         if (body.accept) {
+          if (t.mode === "fixture") check(!quota(sql).blocked,"Anbietersperre prüfen");
           t.mode ??= "mock";
           t.expires = now + limits.ttl;
           sql("INSERT INTO approvals(task,digest,expires,used) VALUES(?,?,?,0)",id,hash,t.expires);
@@ -161,6 +183,7 @@ export class Ledger {
         const pool = adapter(t).mode;
         reserve(t,grant,hash,budget(sql,pool,now),now);
         this.retireGrants(id);
+        delete t.failure;
         t.status = "dispatching";
         sql("INSERT INTO attempts(task,n,digest,status) VALUES(?,?,?,?)",id,++t.count,hash,t.status);
         reserveUsage(sql,t,now);

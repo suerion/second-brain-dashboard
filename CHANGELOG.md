@@ -4,6 +4,14 @@ All completed, approved project changes are recorded here. Planned work is not l
 
 ## Unreleased
 
+### 2026-12-26 | v0.2.0 second review corrections
+
+- Added an owner-only, session- and CSRF-checked unlock for simulated Groq holds in src/{api,contracts,preview,store,usage}.js. Confirmation, audit and invalidation of pending grants are atomic. Usage charges and time limits survive an unlock.
+- Updated src/adapters/groq.js and src/usage.js to charge confirmed empty completions as failures with their valid usage and bound missing reset times from the recorded update. No automatic retries.
+- Updated public/{app,usage}.js and src/export.js for personal confirmation, refreshed job budgets, singular attempt counts and normalized accents in filenames. Kept the conservative bearer filter despite possible false positives.
+- Expanded test/{oauth,store,v2}.test.js and test/{dashboard,login}_browser.py. Documented mandatory rollback checks in README.md. All 89 tests passed with Chromium and local SQLite rollback enabled. A separate run without the rollback flag reported the expected skip. Desktop and mobile checks and both Wrangler dry runs passed.
+- Simulation only. The hosted overview error remains unresolved. Live transport isolation, explicit sampling settings and a bounded authorization window still require separate implementation and review. No deployment.
+
 ### 2026-12-26 | v0.2.0 first review corrections
 
 - Fixed ordinary words matching key fragments in src/contracts.js. Titles and instructions now accept “Task-Verteilung”, “Risk-Assessment”, “Disk-Speicherkonzepte” and “Was ist ein Bearer Token”. Tests retain rejection of synthetic key patterns and long bearer credentials.

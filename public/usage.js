@@ -6,7 +6,7 @@ export function total(row) {
     (row.unknown ? " · Teilsumme" : "");
 }
 
-export function usageCards(u, card, el, stamp, compact) {
+export function usageCards(u, card, el, stamp, compact, unlockButton) {
   const cards = [];
   for (const [label, today, month] of [
     ["Mock",u,u.mockMonth],["Groq-Test",u.fixture,u.fixtureMonth]
@@ -29,7 +29,7 @@ export function usageCards(u, card, el, stamp, compact) {
       continue;
     }
     for (const [date,row] of [[u.day,today],[u.month,month]]) {
-      pane.append(el("h3",date+" UTC"), el("p",row.calls+" Versuche · "+fmt(row.reserved ?? row.tokens)+" reserviert"),
+      pane.append(el("h3",date+" UTC"), el("p",row.calls+(row.calls === 1 ? " Versuch · " : " Versuche · ")+fmt(row.reserved ?? row.tokens)+" reserviert"),
         el("small",total(row)+" · "+row.unknown+" ohne Messwert · "+row.errors+" Fehler seit v0.2"));
     }
     pane.append(el("small","Quelle: lokales Journal · "+stamp(u.at)));
@@ -40,12 +40,22 @@ export function usageCards(u, card, el, stamp, compact) {
   const rate = card("Groq · Testgrenzen");
   rate.append(el("p","openai/gpt-oss-120b · kein Netzversand"),
     el("small","1 Start pro 60 s · maximal 2 Versuche je Auftrag"));
-  if (q.blocked) rate.append(el("p",q.blocked,"limited"));
+  if (q.blocked) {
+    rate.append(el("p",q.blocked,"limited"));
+    if (u.canUnlock && unlockButton) rate.append(unlockButton(q));
+    else rate.append(el("small","Entsperrung nur in einer angemeldeten Eigentümersitzung."));
+  }
+  if (q.lastUnlock) {
+    const audit = q.lastUnlock;
+    rate.append(el("small","Zuletzt entsperrt am "+stamp(audit.time)+" · "+audit.actor+
+      " · "+audit.reason+" · Ungültige Freigaben: "+audit.revoked));
+  }
   if (q.nextStart > u.at) rate.append(el("p","Pause bis "+stamp(q.nextStart),"limited"));
   for (const [key,title] of [["rpd","Anfragen pro Tag"],["tpm","Token pro Minute"]]) {
-    const v = q.rate?.[key];
+    const window = q.rate?.[key];
+    const v = window?.resetAt && window.resetAt <= u.at ? null : window;
     rate.append(el("small",title+" · Rest "+fmt(v?.remaining)+" / "+fmt(v?.limit)+
-      (v?.resetAt ? " · Reset "+stamp(v.resetAt) : "")));
+      (v?.resetAt ? (v.estimated ? " · Ersatzfrist bis " : " · Reset ")+stamp(v.resetAt) : "")));
   }
   rate.append(el("small","Testdaten · Stand "+(q.updated ? stamp(q.updated) : "unbekannt")));
   const costs = card("Zusatzbudget · 0 €");

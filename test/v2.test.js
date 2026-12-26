@@ -256,6 +256,7 @@ test("E: conservative blocking after missing usage, unknown reset, auth failure 
     [200,{prompt_tokens:700,completion_tokens:10},"Verbrauch"]]) {
     const {ledger,prepared} = fixture(t);
     const {run,id} = await prepared();
+    const next = await prepared();
     const outcome = await groq(create(draft),()=>code===200 ? reply(usage) : new Response(null,{status:code}));
     // Inject the response at the transaction boundary instead of invoking a provider.
     ledger.storage.sync = async()=>{throw Error("test");};
@@ -264,8 +265,8 @@ test("E: conservative blocking after missing usage, unknown reset, auth failure 
     const report = ledger.usage(Date.now());
     assert.match(report.quota.blocked,new RegExp(reason));
     if (usage) assert.equal(report.fixture.tokens,710);
-    const next = await prepared();
     await assert.rejects(next.run(),{status:409});
+    await assert.rejects(prepared(),{status:409});
     assert.equal(ledger.usage(Date.now()).fixture.calls,1);
   }
 });
@@ -281,7 +282,7 @@ test("E: safe Markdown fences, title, UTC & local zone, pending decision and sep
   assert.match(text,/Europe\/Vienna/);
   assert.match(text,/Z · /);
   assert.match(text,/reserviert · \d+ Eingabe/);
-  assert.match(filename(task),/^sandbox-\d{4}-\d\d-\d\d-Fa-hre-[a-f0-9]{8}\.md$/);
+  assert.match(filename(task),/^sandbox-\d{4}-\d\d-\d\d-Fahre-[a-f0-9]{8}\.md$/);
 });
 
 test("E: usage journal keeps version and model, pagination, aggregate and failed attempts separate",async t=>{
@@ -419,4 +420,130 @@ test("K1: session bindings are consumed with the grant and survive a restart unt
   assert.equal((await restored.handle("run",id,grant)).status,"review");
   assert.equal(restored.sql("SELECT count(*) n FROM approval_session")[0].n,0);
   await assert.rejects(restored.handle("run",id,grant));
+});
+
+test("T2: overview counts an unbound grant as expired before any lazy task read",async t=>{
+  const {ledger} = fixture(t);
+  const old = create({template:0,budget:500,scenario:"success"});
+  Object.assign(old,{status:"approved",expires:Date.now()+60000});
+  ledger.save(old);
+  ledger.sql("INSERT INTO approvals VALUES(?,?,?,0)",old.id,"v1",old.expires);
+  const overview = await ledger.handle("overview");
+  assert.equal(overview.length,1);
+  assert.equal(overview[0].status,"expired");
+  assert.equal(overview[0].n,1);
+});
+
+test("T2: unpublished five-column v2 schema fails closed with 503",t=>{
+  assert.throws(()=>fixture(t,db=>db.exec(
+    "CREATE TABLE approvals(task TEXT,digest TEXT PRIMARY KEY,expires INTEGER,used INTEGER,session TEXT);"+
+    "CREATE TABLE attempts(task TEXT,n INTEGER,digest TEXT UNIQUE,status TEXT,started INTEGER,PRIMARY KEY(task,n));"+
+    "CREATE TABLE schema_version(version INTEGER PRIMARY KEY);INSERT INTO schema_version VALUES(2);"
+  )),{status:503,message:/Inkompatibler Teststand/});
+});
+
+test("W2: anonymous loopback cannot unlock or impersonate an owner",async t=>{
+  const {ledger} = fixture(t);
+  const body = {confirmed:true,blockedAt:time,previous:0};
+  const request = new Request("http://localhost/api/usage/unlock",{method:"POST",
+    headers:{origin:"http://localhost","content-type":"application/json"},body:JSON.stringify(body)});
+  assert.equal((await api(request,ledger,loopback)).status,401);
+  assert.equal((await ledger.handle("usage")).canUnlock,false);
+  await assert.rejects(ledger.handle("unlock",null,body),{status:401});
+  await assert.rejects(ledger.handle("unlock",null,body,0,{...loopback,owner:true}),{status:403});
+});
+
+test("W3: confirmed empty replies retain usage, including reasoning, without review or retry",async t=>{
+  let now = time;
+  t.mock.method(Date,"now",()=>now);
+  const {ledger,prepared,approve,details,storage} = fixture(t);
+  const {run,id,grant} = await prepared();
+  const raw = {prompt_tokens:120,completion_tokens:256,total_tokens:376,
+    completion_tokens_details:{reasoning_tokens:256}};
+  const response = (content,usage) => reply(usage,{choices:[{
+    message:{role:"assistant",content},finish_reason:"length"}]});
+  for (const empty of [null,"","  \n"]) {
+    const result = await groq(create(draft),()=>response(empty,{prompt_tokens:12,completion_tokens:0}));
+    assert.equal(result.status,"failed");
+    assert.equal(result.usage.total,12);
+  }
+  await assert.rejects(groq(create(draft),()=>response(undefined,raw)));
+  const outcome = await groq(create(draft),()=>response("",raw));
+  const sync = storage.sync;
+  storage.sync = async()=>{ throw Error("inject"); };
+  await assert.rejects(run(),/inject/);
+  storage.sync = sync;
+  ledger.complete(id,1,outcome);
+  const job = await details(id);
+  assert.equal(job.status,"failed");
+  assert.equal(job.failure,"empty_response");
+  assert.equal(job.result,undefined);
+  assert.equal(job.attempts[0].reasoning,256);
+  assert.equal(job.attempts[0].total,376);
+  assert.equal(ledger.usage(time).fixture.total,376);
+  assert.equal(ledger.usage(time).fixture.errors,1);
+  await assert.rejects(ledger.handle("review",id,{digest:job.digest,accept:true}));
+  now += 60_000;
+  await assert.rejects(run());
+  const next = await approve(id);
+  assert.notEqual(next.digest,grant.digest);
+  assert.equal((await ledger.handle("run",id,next)).status,"review");
+  assert.equal((await details(id)).failure,undefined);
+});
+
+for (const [key,duration] of [["tpm",60_000],["rpd",86_400_000]]) {
+  test("W4: "+key+" zero without reset expires once from receipt, no automatic retry",async t=>{
+    let now = time;
+    t.mock.method(Date,"now",()=>now);
+    const {ledger,prepared,approve,details,storage} = fixture(t);
+    const {run,id} = await prepared();
+    const header = "x-ratelimit-remaining-"+(key==="tpm" ? "tokens" : "requests");
+    const headers = {"x-ratelimit-remaining-requests":"10",[header]:"0"};
+    const result = await groq(create(draft),()=>new Response(null,{status:429,headers}));
+    const sync = storage.sync;
+    storage.sync = async()=>{ throw Error("inject"); };
+    await assert.rejects(run(),/inject/);
+    storage.sync = sync;
+    ledger.complete(id,1,result);
+    const q = ledger.usage(time).quota;
+    assert.equal(q.blocked,null);
+    assert.equal(q.nextStart,time+duration);
+    assert.equal(q.rate[key].resetAt,time+duration);
+    assert.equal(q.rate[key].estimated,true);
+    now += duration-1;
+    const grant = await approve(id);
+    assert.equal(ledger.usage(now).quota.rate[key].resetAt,time+duration);
+    await assert.rejects(ledger.handle("run",id,grant),{status:429});
+    now++;
+    assert.equal((await details(id)).count,1);
+    assert.equal((await ledger.handle("run",id,grant)).status,"review");
+  });
+}
+
+test("W4: pre-existing missing reset and explicit later reset both survive restart",async t=>{
+  let now = time;
+  t.mock.method(Date,"now",()=>now);
+  const {ledger,prepared,storage} = fixture(t);
+  ledger.sql("INSERT INTO quota_state VALUES('fixture',?,?,NULL,?)",now,now,JSON.stringify({
+    tpm:{remaining:0,resetAt:null},rpd:{remaining:0,resetAt:now+90000000}}));
+  now += 60001;
+  const restored = new Ledger(storage);
+  assert.equal(restored.usage(now).quota.rate.tpm.resetAt,time+60000);
+  assert.equal(restored.usage(now).quota.rate.rpd.resetAt,time+90000000);
+  await assert.rejects((await prepared()).run(),{status:429});
+  now = time+90000000;
+  assert.equal((await (await prepared()).run()).status,"review");
+});
+
+test("O1 and O5: normalize accents in filenames and use singular in Markdown",()=>{
+  const t = { ...create({...draft,title:"Über Prüfung für Jänner"}),events:[{time,status:"review"}],
+    status:"review",count:1,result:"OK"};
+  assert.match(filename(t),/^sandbox-2026-02-01-Uber-Prufung-fur-Janner-[0-9a-f]{8}\.md$/);
+  assert.match(markdown(t),/· 1 Versuch\n/);
+  assert.match(markdown({...t,count:2}),/· 2 Versuche\n/);
+});
+
+test("O6: alphabetic bearer values remain protected even when the phrase could be prose",()=>{
+  for (const value of ["Authentifizierungsverfahren","x".repeat(20)])
+    assert.equal(schemas.create.safeParse({...draft,input:"Bearer "+value}).success,false);
 });

@@ -129,7 +129,9 @@ export class PreviewStore extends Store {
       for (const key of ["origin", "content-type"]) {
         if (request.headers.has(key)) headers.set(key, request.headers.get(key));
       }
-      const actor = {...identity, session:digest, valid:()=>sessions.check(digest,subject)};
+      // Only this entry can attest an owner session and a validated CSRF header.
+      const actor = {...identity, session:digest, owner:true, csrfVerified:method === "POST",
+        valid:()=>sessions.check(digest,subject)};
       return api(new Request(request, { headers }),this.ledger,actor);
     }
     return method === "GET" || method === "HEAD" ? new Response(null,{status:204}) : deny();

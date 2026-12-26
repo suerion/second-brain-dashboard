@@ -274,11 +274,19 @@ test("only login HTML permits a same-origin referrer and null origins stay block
 });
 
 if (process.env.TEST_LOGIN_BROWSER === "1") {
-  test("Chromium submits the real login form and reaches simulated GitHub", async t => {
+  test("Chromium login, simulated GitHub callback and confirmed owner unlock", async t => {
     const {spawn} = await import("node:child_process");
     const {createInterface} = await import("node:readline");
     const {once} = await import("node:events");
-    const {env} = setup(t);
+    const {env,db} = setup(t);
+    lock(db,Date.now());
+    const assets = new Map([["/",["index.html","text/html"]],["/styles.css",["styles.css","text/css"]],
+      ...["app.js","client.js","usage.js"].map(file=>["/"+file,[file,"text/javascript"]])]);
+    env.ASSETS.fetch = req=>{
+      const file = assets.get(new URL(req.url).pathname);
+      assert.ok(file);
+      return new Response(readFileSync("public/"+file[0]),{headers:{"content-type":file[1]+"; charset=utf-8"}});
+    };
     const child = spawn("python3", ["test/login_browser.py", origin], {
       stdio: ["pipe", "pipe", "inherit"]
     });
@@ -288,12 +296,18 @@ if (process.env.TEST_LOGIN_BROWSER === "1") {
       const {url, ...init} = JSON.parse(line);
       assert.equal(new URL(url).origin, origin);
       const response = await preview.fetch(new Request(url, init), env);
+      const headers = Object.fromEntries(response.headers);
+      // Playwright's fulfill takes a dictionary. Forward the session cookie on the callback.
+      if (new URL(url).pathname === callback)
+        headers["set-cookie"] = response.headers.getSetCookie().find(s=>s.startsWith("__Host-Session="));
       child.stdin.write(JSON.stringify({
-        status: response.status, headers: Object.fromEntries(response.headers),
+        status: response.status, headers,
         body: await response.text()
       }) + "\n");
     }
     assert.equal((await exited)[0], 0);
+    assert.equal(db.prepare("SELECT count(*) n FROM quota_audit").get().n,1);
+    assert.equal(db.prepare("SELECT count(*) n FROM attempts").get().n,0);
   });
 }
 
@@ -342,4 +356,106 @@ test("rotation and global logout invalidate pending authorizations, JSON on API 
     assert.match(r.headers.get("content-type"),/application\/json/);
   }
   assert.equal((await send("/favicon.ico")).status,200);
+});
+
+const testJob = {provider:"groq",title:"Beispiel",input:"Sortiere drei Farben",output:256,
+  classification:"synthetic",scenario:"success"};
+async function approvedJob(send,session,body=testJob) {
+  const {sid,csrf} = session;
+  const created = await send("/api/tasks",sid,body,csrf);
+  assert.equal(created.status,200);
+  const path = "/api/tasks/"+(await created.json()).id;
+  const {digest} = await (await send(path,sid)).json();
+  assert.equal((await send(path+"/approval",sid,{digest,accept:true},csrf)).status,200);
+  return {path,digest};
+}
+
+test("T2: single logout leaves another owner's session and its grant usable",async t=>{
+  const {login,send,restart} = setup(t);
+  const a = await login(), b = await login();
+  const first = await approvedJob(send,a), second = await approvedJob(send,b);
+  assert.equal((await send("/api/logout",a.sid,{},a.csrf)).status,200);
+  restart();
+  assert.equal((await send(first.path,a.sid)).status,401);
+  assert.equal((await (await send(first.path,b.sid)).json()).status,"expired");
+  assert.equal((await (await send(second.path,b.sid)).json()).status,"approved");
+  assert.equal((await send(second.path+"/run",b.sid,{digest:second.digest},b.csrf)).status,200);
+});
+
+function lock(db, time, pause = time) {
+  db.prepare("INSERT INTO quota_state(pool,updated,blocked,next_start) VALUES('fixture',?,?,?)")
+    .run(time,"Nutzungsnachweis fehlt",pause);
+  return {confirmed:true,blockedAt:time,previous:0};
+}
+
+test("W2: owner, CSRF, explicit consent, stale and concurrent unlock, persistent audit",async t=>{
+  const {login,send,db,restart} = setup(t);
+  const who = await login(), other = await login();
+  const {sid,csrf} = who;
+  const pending = await approvedJob(send,who);
+  const local = await approvedJob(send,other,{template:0,budget:500,scenario:"success"});
+  const now = Date.now(), confirm = lock(db,now,now+60000);
+  const url = "/api/usage/unlock";
+  const post = data=>send(url,sid,data,csrf);
+  const usage = async()=> (await send("/api/usage",sid)).json();
+  assert.equal((await send(url,"",confirm)).status,401);
+  assert.equal((await send(url,sid,confirm)).status,403);
+  assert.equal((await send(url,sid,confirm,other.csrf)).status,403);
+  assert.equal((await send(url,sid,confirm,csrf,"https://other.invalid")).status,403);
+  assert.equal((await send(url,sid)).status,405);
+  assert.equal((await post({...confirm,confirmed:false})).status,400);
+  assert.equal((await post({...confirm,reset:true})).status,400);
+  assert.equal((await post({...confirm,blockedAt:now-1})).status,409);
+  assert.equal((await usage()).quota.lastUnlock,null);
+  assert.equal((await send(pending.path+"/run",sid,{digest:pending.digest},csrf)).status,409);
+  const responses = await Promise.all([post(confirm),post(confirm)]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  restart();
+  const {quota,fixture} = await usage();
+  assert.equal(quota.blocked,null);
+  assert.equal(quota.nextStart,now+60000);
+  assert.equal(quota.updated,now);
+  assert.equal(quota.lastUnlock.actor,"demo-01");
+  assert.equal(quota.lastUnlock.reason,"Nutzungsnachweis fehlt");
+  assert.equal(quota.lastUnlock.revoked,1);
+  assert.equal(fixture.calls,0);
+  assert.equal(db.prepare("SELECT count(*) n FROM quota_audit").get().n,1);
+  assert.equal((await (await send(local.path,other.sid)).json()).status,"approved");
+  const task = await (await send(pending.path,sid)).json();
+  assert.equal(task.status,"expired");
+  assert.notEqual(task.digest,pending.digest);
+  assert.equal((await send(pending.path+"/run",sid,{digest:pending.digest},csrf)).status,409);
+  const grant = {digest:task.digest};
+  assert.equal((await send(pending.path+"/approval",sid,{...grant,accept:true},csrf)).status,200);
+  assert.equal((await send(pending.path+"/run",sid,grant,csrf)).status,429);
+  db.prepare("UPDATE quota_state SET next_start=?").run(now);
+  assert.equal((await send(pending.path+"/run",sid,grant,csrf)).status,200);
+  assert.equal((await usage()).fixture.calls,1);
+  db.prepare("UPDATE quota_state SET updated=?,blocked='Prüfen'").run(now);
+  assert.equal((await post(confirm)).status,409);
+  await send("/api/logout",sid,{},csrf);
+  assert.equal((await post({...confirm,previous:1})).status,401);
+});
+
+test("W2: failed audit rolls back unlock, successful unlock preserves full budget and rate state",async t=>{
+  const {login,send,db} = setup(t);
+  const who = await login();
+  const first = await approvedJob(send,who);
+  const run = job=>send(job.path+"/run",who.sid,{digest:job.digest},who.csrf);
+  assert.equal((await run(first)).status,200);
+  const now = Date.now(), rates = JSON.stringify({tpm:{remaining:0,resetAt:now+85000}});
+  db.prepare("UPDATE quota_state SET updated=?,blocked='Prüfen',next_start=?,rate=?").run(now,now,rates);
+  db.exec("UPDATE attempt_usage SET total=20000");
+  const unlock = ()=>send("/api/usage/unlock",who.sid,{confirmed:true,blockedAt:now,previous:0},who.csrf);
+  db.exec("CREATE TRIGGER reject_audit BEFORE INSERT ON quota_audit BEGIN SELECT RAISE(ABORT,'test'); END");
+  assert.equal((await unlock()).status,500);
+  assert.equal(db.prepare("SELECT blocked FROM quota_state").get().blocked,"Prüfen");
+  db.exec("DROP TRIGGER reject_audit");
+  assert.equal((await unlock()).status,200);
+  assert.equal(db.prepare("SELECT rate FROM quota_state").get().rate,rates);
+  const before = db.prepare("SELECT * FROM attempt_usage").all();
+  assert.equal(before[0].total,20000);
+  const second = await approvedJob(send,who);
+  assert.equal((await run(second)).status,429);
+  assert.deepEqual(db.prepare("SELECT * FROM attempt_usage").all(),before);
 });

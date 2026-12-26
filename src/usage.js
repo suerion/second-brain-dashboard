@@ -24,10 +24,38 @@ export function migrate(sql) {
   sql("INSERT INTO schema_version VALUES(2)");
 }
 
+// Infer only a missing expiry, never a new allowance. Reads cannot extend a window.
+function withFallbacks(raw, updated) {
+  if (!raw) return null;
+  const rate = {...raw};
+  for (const [key, duration] of [["tpm",60_000],["rpd",86_400_000]]) {
+    const window = rate[key];
+    if (!window || window.resetAt != null || (window.remaining == null && window.limit == null)) continue;
+    if (Number.isSafeInteger(updated) && updated >= 0)
+      rate[key] = {...window,resetAt:updated+duration,estimated:true};
+  }
+  return rate;
+}
+
 export function quota(sql) {
   const row = sql("SELECT * FROM quota_state WHERE pool='fixture'")[0];
-  return {source:"fixture", updated:row?.updated ?? null, nextStart:row?.next_start ?? 0,
-    blocked:row?.blocked ?? null, rate:row?.rate ? JSON.parse(row.rate) : null};
+  const lastUnlock = sql("SELECT * FROM quota_audit WHERE pool='fixture' ORDER BY seq DESC LIMIT 1")[0] ?? null;
+  return {source:"fixture", lastUnlock, updated:row?.updated ?? null, nextStart:row?.next_start ?? 0,
+    blocked:row?.blocked ?? null, rate:row?.rate ? withFallbacks(JSON.parse(row.rate),row.updated) : null};
+}
+
+// Caller rechecks owner/session/CSRF and retires outstanding fixture grants in this transaction.
+export function unlockQuota(sql, actor, body, revoked, now) {
+  const q = quota(sql);
+  check(body.confirmed === true && q.blocked && q.updated === body.blockedAt &&
+    (q.lastUnlock?.seq ?? 0) === body.previous, "Sperre geändert oder bereits aufgehoben");
+  check(!sql("SELECT 1 FROM attempt_usage WHERE mode='fixture' AND finished IS NULL LIMIT 1").length,
+    "Ein Versuch läuft bereits");
+  // Only clear the manual hold. Keep the original timestamps, counters, rates and reservations.
+  sql("UPDATE quota_state SET blocked=NULL WHERE pool='fixture'");
+  sql("INSERT INTO quota_audit(pool,actor,project,time,blocked_at,reason,revoked) VALUES('fixture',?,?,?,?,?,?)",
+    actor.user,actor.project,now,q.updated,q.blocked,revoked);
+  return {ok:true,revoked};
 }
 
 function summary(sql, mode, period) {
@@ -90,12 +118,18 @@ export function finishUsage(sql, t, outcome, now) {
     now,u?.input ?? null,u?.output ?? null,u?.total ?? null,u?.quality ?? "unknown",
     u?.reasoning ?? null,u?.cached ?? null,t.id,t.count);
   if (t.mode !== "fixture") return;
-  const rate = outcome.rate;
-  const until = Math.max(rate?.retryAt ?? 0, rate?.rpd.resetAt ?? 0, rate?.tpm.resetAt ?? 0);
+  const rate = withFallbacks(outcome.rate,now);
+  // A healthy daily counter must not turn a short token pause into a 24-hour wait.
+  const pause = (window, need) => {
+    if (!window?.resetAt) return 0;
+    const available = Math.min(window.remaining ?? Infinity,window.limit ?? Infinity);
+    return available < need || (window.remaining == null && !window.estimated) ? window.resetAt : 0;
+  };
+  const until = Math.max(rate?.retryAt ?? 0,pause(rate?.rpd,1),pause(rate?.tpm,t.budget));
   let reason = null;
   if (outcome.blocked) reason = "Anbieterzugang prüfen";
   if (outcome.status === "limited" && !until) reason = "Wartezeit unbekannt";
-  if (outcome.status === "review" && !u) reason = "Nutzungsnachweis fehlt";
+  if ((outcome.status === "review" || outcome.failure === "empty_response") && !u) reason = "Nutzungsnachweis fehlt";
   if (u && (u.total > t.budget || u.output > t.output || u.input > t.budget-t.output))
     reason = "Verbrauch über Reservierung";
   sql("UPDATE quota_state SET updated=?,blocked=?,rate=?,next_start=max(next_start,?) WHERE pool='fixture'",

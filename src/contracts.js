@@ -23,6 +23,9 @@ const fields = {
 const draft = z.strictObject({ ...fields, provider: z.enum(["mock", "groq"]) });
 const digest = z.hash("sha256");
 export const schemas = {
+  unlock: z.strictObject({
+    confirmed: z.literal(true), blockedAt: z.int().nonnegative(), previous: z.int().nonnegative()
+  }),
   create: z.union([template, draft]),
   revise: draft.extend({ digest }),
   approval: z.strictObject({ digest, accept: z.boolean() }),

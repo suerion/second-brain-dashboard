@@ -191,56 +191,57 @@ test("Interrupted dispatch becomes unconfirmed on initialization", async () => {
 });
 
 // Requires the pinned Git object. Never fetch history or change the checkout.
-if (process.env.TEST_ROLLBACK === "1") {
-  test("K1: real v1 -> v2 -> v1 -> v2 on one local SQLite object", {timeout:120000}, async t=>{
-    const {start,stop,call,send} = localWorker(t);
-    const base = "c79b9a3a91e554c06919c53524929da3a86cfc3c";
-    const dir = mkdtempSync(".wrangler/rollback-");
-    mkdirSync(dir+"/src/adapters",{recursive:true});
-    mkdirSync(dir+"/public");
-    const modules = execFileSync("git",["ls-tree","-r","--name-only",base,"--","src"],{encoding:"utf8"});
-    for (const file of ["wrangler.local.jsonc","public/index.html",...modules.trim().split("\n")])
-      writeFileSync(dir+"/"+file,execFileSync("git",["show",base+":"+file]));
-    const legacy = dir+"/wrangler.local.jsonc";
-    const create = async body => "tasks/"+(await call("tasks",body)).id;
-    const approve = async path => {
-      const digest = (await call(path)).digest;
-      await call(path+"/approval",{digest,accept:true});
-      return {digest};
-    };
+test("K1: real v1 -> v2 -> v1 -> v2 on one local SQLite object", {
+  timeout:120000,
+  skip:process.env.TEST_ROLLBACK !== "1" && "Set TEST_ROLLBACK=1. Required before deployment."
+}, async t=>{
+  const {start,stop,call,send} = localWorker(t);
+  const base = "c79b9a3a91e554c06919c53524929da3a86cfc3c";
+  const dir = mkdtempSync(".wrangler/rollback-");
+  mkdirSync(dir+"/src/adapters",{recursive:true});
+  mkdirSync(dir+"/public");
+  const modules = execFileSync("git",["ls-tree","-r","--name-only",base,"--","src"],{encoding:"utf8"});
+  for (const file of ["wrangler.local.jsonc","public/index.html",...modules.trim().split("\n")])
+    writeFileSync(dir+"/"+file,execFileSync("git",["show",base+":"+file]));
+  const legacy = dir+"/wrangler.local.jsonc";
+  const create = async body => "tasks/"+(await call("tasks",body)).id;
+  const approve = async path => {
+    const digest = (await call(path)).digest;
+    await call(path+"/approval",{digest,accept:true});
+    return {digest};
+  };
 
-    await start(legacy);
-    const old = await create(input);
-    const unbound = await approve(old);
-    await stop();
+  await start(legacy);
+  const old = await create(input);
+  const unbound = await approve(old);
+  await stop();
 
-    await start();
-    assert.equal((await call(old)).status,"expired");
-    assert.equal((await send(old+"/run",unbound)).status,409);
-    const free = await create({provider:"groq",title:"Task-Verteilung",input:"Was ist ein Bearer Token?",
-      output:256,classification:"public",scenario:"success"});
-    await call(free+"/run",await approve(free));
-    const before = await call(free);
-    assert.equal(before.status,"review");
-    const handback = await create(input);
-    await stop();
+  await start();
+  assert.equal((await call(old)).status,"expired");
+  assert.equal((await send(old+"/run",unbound)).status,409);
+  const free = await create({provider:"groq",title:"Task-Verteilung",input:"Was ist ein Bearer Token?",
+    output:256,classification:"public",scenario:"success"});
+  await call(free+"/run",await approve(free));
+  const before = await call(free);
+  assert.equal(before.status,"review");
+  const handback = await create(input);
+  await stop();
 
-    await start(legacy);
-    assert.equal((await call(old)).status,"expired");
-    const fresh = await create(input);
-    assert.equal((await call(fresh+"/run",await approve(fresh))).status,"review");
-    const other = await approve(handback);
-    await stop();
+  await start(legacy);
+  assert.equal((await call(old)).status,"expired");
+  const fresh = await create(input);
+  assert.equal((await call(fresh+"/run",await approve(fresh))).status,"review");
+  const other = await approve(handback);
+  await stop();
 
-    await start();
-    assert.deepEqual(await call(free),before);
-    assert.equal((await call(fresh)).status,"review");
-    assert.equal((await call(handback)).status,"expired");
-    assert.equal((await send(handback+"/run",other)).status,409);
-    assert.equal((await call(handback+"/run",await approve(handback))).status,"review");
-    const usage = await call("usage");
-    assert.equal(usage.calls,2);
-    assert.equal(usage.fixture.calls,1);
-    assert.equal(usage.fixture.total,before.attempts[0].total);
-  });
-}
+  await start();
+  assert.deepEqual(await call(free),before);
+  assert.equal((await call(fresh)).status,"review");
+  assert.equal((await call(handback)).status,"expired");
+  assert.equal((await send(handback+"/run",other)).status,409);
+  assert.equal((await call(handback+"/run",await approve(handback))).status,"review");
+  const usage = await call("usage");
+  assert.equal(usage.calls,2);
+  assert.equal(usage.fixture.calls,1);
+  assert.equal(usage.fixture.total,before.attempts[0].total);
+});

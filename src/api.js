@@ -6,7 +6,9 @@ import { markdown, filename } from "./export.js";
 export async function api(request, ledger, actor) {
   try {
     const url = new URL(request.url);
-    const route = url.pathname.match(/^\/api\/(tasks|usage|overview|events|providers)(?:\/([a-f0-9-]{36})(?:\/(revise|approval|run|review|export))?)?$/);
+    const unlock = url.pathname === "/api/usage/unlock";
+    if (unlock) check(actor?.owner === true, "Eigentümersitzung erforderlich", 401);
+    const route = unlock ? [url.pathname,"unlock"] : url.pathname.match(/^\/api\/(tasks|usage|overview|events|providers)(?:\/([a-f0-9-]{36})(?:\/(revise|approval|run|review|export))?)?$/);
     check(route && (!route[2] || route[1] === "tasks"), "Unbekannter Pfad", 404);
     const [, path, id, operation] = route;
     const action = operation || (id ? "details" : path === "tasks" && request.method === "POST" ? "create" : path);

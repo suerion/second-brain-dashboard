@@ -29,13 +29,18 @@ python3 test/dashboard_browser.py
 
 The first command includes intercepted OAuth and a local Wrangler restart test. The second launches a separate temporary loopback Worker, restricts Chromium to that origin, exercises desktop and mobile layouts and writes synthetic screenshots to ignored `exports/`. Neither test requires access to a hosted Worker or any identity provider.
 
-To exercise rollback against the original v0.1.0 Worker, use a checkout with the local Git object `c79b9a3a91e554c06919c53524929da3a86cfc3c` available.
+### Required before every deployment
+
+Run the complete checks below in an isolated checkout with the original v0.1.0 Git object `c79b9a3a91e554c06919c53524929da3a86cfc3c` available. A failed or skipped check blocks release. Also test the migration on a copy before hosted use. Deployment requires separate approval.
 
 ```sh
 TEST_LOGIN_BROWSER=1 TEST_ROLLBACK=1 npm test
+python3 test/dashboard_browser.py
+./node_modules/.bin/wrangler deploy --dry-run --config wrangler.jsonc
+./node_modules/.bin/wrangler deploy --dry-run --config wrangler.local.jsonc
 ```
 
-The optional test reads the pinned files with `git show` into a temporary directory under `.wrangler/`. It starts the two versions in turn against one isolated SQLite store. It checks creation, approval and execution after rollback, invalidation of legacy grants, and preservation of the newer journal on return. It never switches branches or fetches missing history.
+Without `TEST_ROLLBACK=1`, the runner explicitly marks the rollback test as skipped. With the flag it reads pinned files using `git show` into a temporary directory under `.wrangler/` and runs v1 → v2 → v1 → v2 against one isolated SQLite store. It checks creation, approval and execution after rollback, invalidation of legacy grants, and preservation of the newer journal on return. It never switches branches or fetches missing history.
 
 ## Try a job
 
@@ -52,7 +57,7 @@ The optional test reads the pinned files with `git show` into a temporary direct
 - API failures return JSON from the Worker. The client checks status, media type and response shape. A missing overview panel shows unknown values. Missing usage or provider data blocks dependent actions. No automated POST retries. If an HTML 404 recurs at `/api/overview`, capture UTC, method, path without query, status, media type and version. Compare the active build SHA and routing separately. Keep bodies, cookies and header dumps out of diagnostics. The original hosted cause remains unknown.
 - A single-use SHA-256 grant covers the exact task, actor, project, revision, scenario, classification, payload, model, rules, limits and next attempt. It expires after 15 minutes. Preview grants are bound to the session. Logout, rotation and edits invalidate them. Review has its own result-bound digest. Loopback approval is only a simulation of a personal decision.
 - `src/store.js` rechecks the snapshot and actor in a synchronous SQLite transaction, consumes the grant and records dispatch, reservation and event together. Storage sync precedes the asynchronous adapter. Recovery marks interrupted attempts unconfirmed at restart or on access after 60 seconds. Ambiguous dispatch blocks further execution of that job. Failed and rate-limited attempts require a fresh approval. No fallback or automatic retry.
-- The key filter checks token prefixes at word boundaries and bearer values with at least 20 token-like characters. Ordinary terms such as “Task-Verteilung” and “Bearer Token” are accepted. This heuristic does not guarantee detection of sensitive text.
+- The key filter checks token prefixes at word boundaries and bearer values with at least 20 token-like characters. Ordinary terms such as “Task-Verteilung” and “Bearer Token” are accepted. Long words can trigger false positives. Requiring a digit would let alphabetic credentials through, so the conservative threshold stays. This heuristic cannot guarantee detection of sensitive text.
 - Schema v2 keeps the original four columns of both `approvals` and `attempts`. Separate tables hold open session bindings (`approval_session`), dispatch timestamps and measurements (`attempt_usage`), and quota state. Old grants without a session binding expire. Legacy mock reservations stay in their original table. Historical measurements remain unknown.
 - During a rollback, run only original v0.1.0 templates. The v0.1.0 UI and ledger cannot interpret v0.2.0 free-text or Groq jobs. Preserve the database and journal and recheck all pending jobs when returning to v0.2.0. Test a migration on a copy before considering hosted use.
 - The unpublished first v0.2.0 test build used incompatible five-column tables. Its disposable local databases are rejected. Keep those directories intact and use a fresh local persistence directory for corrected tests. Existing v0.1.0 stores follow the additive migration.
@@ -60,11 +65,23 @@ The optional test reads the pinned files with `git show` into a temporary direct
 
 ## Usage and cost boundaries
 
+Opening a job refreshes usage even from the task or event list. If the read fails, approval and execution remain unavailable. A verified completion with empty, blank or null text counts as a failed attempt. Valid measurements, including reasoning tokens, stay in the journal. Missing content fields and malformed replies remain ambiguous. A further attempt requires a fresh approval and a separate start.
+
+When a rate window lacks a reset time, the simulation uses 60 seconds for tokens per minute or 24 hours for requests per day, measured from the recorded update. The UI labels these estimates. Reads and restarts do not extend them. After expiry, the remaining allowance is unknown. A 429 without a usable wait or exhausted window requires inspection. No timer starts a job.
+
+### Personal unlock
+
+In an authenticated owner preview, open **Nutzung & Kosten → Sperre prüfen** and check the reason before choosing **Geprüft und entsperren**. The shared loopback identity has no unlock permission. The server requires a valid owner session, matching origin, CSRF token and explicit confirmation of the current hold. It rejects stale confirmations and in-flight attempts. In one SQLite transaction it records the actor, project, time, reason, hold timestamp and revoked grant count in `quota_audit`, clears the hold and invalidates pending Groq test grants. The usage page shows the latest entry. Budgets, attempts, reservations, cooldowns, uncertain dispatches and mock grants stay unchanged.
+
+### Limits and reporting
+
 Each simulation pool has a separate limit of 20 starts and 20,000 reserved tokens per UTC day. Each job allows two attempts. Mock templates retain their 256–2,000 token budgets. Free-text reservations use UTF-8 input bytes plus a 256-token format allowance plus 256 or 512 output tokens. This estimate is for simulation only. Groq tests permit one in-flight request and one start per 60 seconds, including across day boundaries.
 
 `GET /api/usage` shows daily and monthly counters, a paginated attempt journal, and simulated request/day and token/minute windows. The test response provides synthetic input and output values. A missing total can be calculated from both components. Cached and reasoning counts are subsets. The UI distinguishes reservations, simulated usage, partial totals and unknown values. A missing usage record after success, an overrun, invalid provider access or an indeterminate 429 pause blocks further Groq tests pending inspection. Reservations remain charged on errors. Warnings begin at 70% and 90%, with server enforcement at the limit.
 
 No billing or infrastructure counters are fetched. Real API organization usage, account subscriptions, credits, Workers, Durable Objects, SQL, builds and Workers AI stay unknown. Before any separately approved live integration, verify free-tier eligibility, data handling, quota headroom, token bounds, retention and a fail-closed authorization window. Local reservations cannot certify a provider bill.
+
+Any future live transport must be injected only into `PreviewStore`, with a test proving isolation from loopback. Bind an explicit `temperature` to the approved payload and digest. Before every dispatch require valid UTC issue and expiry times spanning at most 24 hours. An overlong window must stay invalid as time passes. Test with a controlled clock and across redeployment. These conditions remain future work.
 
 Zod is MIT licensed. Wrangler is a development dependency under MIT OR Apache-2.0. The lockfile also includes platform-specific development dependencies such as libvips with LGPL terms. Keep applicable third-party notices when redistributing components. No third-party binaries are checked in.
 
@@ -74,7 +91,7 @@ At the preview compatibility date (2026-04-01), both GitHub requests require `fe
 
 Only the successful login form uses `Referrer-Policy: same-origin`. Chromium can send `Origin: null` when submitting a form under `no-referrer`, which fails the strict origin check. Keep `no-referrer` on redirects, errors and callback responses.
 
-Before preview releases, run `TEST_LOGIN_BROWSER=1 npm test` in the isolated Linux environment with Python 3, Playwright and /usr/bin/chromium. This adds a browser test to the standard suite. It submits the actual form through the in-memory Worker fixture and intercepts the GitHub redirect locally. Synthetic POST tests alone can miss browser-generated header changes.
+The mandatory browser check submits the actual form through the in-memory Worker fixture, intercepts the GitHub redirect locally and exercises the owner unlock. It verifies the simulated callback's redirect status and destination, then loads the destination through a separate interception. Synthetic POST tests alone can miss browser-generated header changes.
 
 The preview configuration uses `keep_vars` to preserve dashboard-managed text variables on Wrangler deploys. Review existing binding names and types before deployment. Worker secrets persist independently.
 

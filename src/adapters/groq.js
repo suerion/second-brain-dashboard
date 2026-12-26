@@ -27,7 +27,7 @@ export function simulateEndpoint(body, scenario) {
 const completion = z.object({
   model: z.literal(model),
   choices: z.array(z.object({
-    message: z.object({role:z.literal("assistant"), content:z.string().trim().min(1),
+    message: z.object({role:z.literal("assistant"), content:z.string().trim().nullable(),
       tool_calls:z.null().optional(), function_call:z.null().optional()}),
     finish_reason:z.enum(["stop", "length"])
   })).length(1)
@@ -38,14 +38,14 @@ const usage = z.object({
   prompt_tokens_details:z.object({cached_tokens:tokens.optional()}).nullish(),
   completion_tokens_details:z.object({reasoning_tokens:tokens.optional()}).nullish()
 });
-function normalize(raw) {
+function normalize(raw, empty) {
   const parsed = usage.safeParse(raw);
   if (!parsed.success) return null;
   const u = parsed.data;
   const input = u.prompt_tokens, output = u.completion_tokens;
   const cached = u.prompt_tokens_details?.cached_tokens ?? null;
   const reasoning = u.completion_tokens_details?.reasoning_tokens ?? null;
-  if (!input || !output || cached > input || reasoning > output ||
+  if (!input || (!output && !empty) || cached > input || reasoning > output ||
       (u.total_tokens !== undefined && u.total_tokens !== input + output)) return null;
   return {input, output, total:input+output, cached, reasoning,
     quality:u.total_tokens === undefined ? "calculated" : "reported"};
@@ -107,8 +107,11 @@ export async function groq(task, endpoint = simulateEndpoint) {
     if (response.status !== 200 || response.redirected) return {status:"unconfirmed",rate};
     const raw = await readJson(response);
     const [choice] = completion.parse(raw).choices;
-    return {status:"review", result:choice.message.content, finish:choice.finish_reason,
-      usage:normalize(raw.usage), rate};
+    const result = choice.message.content;
+    const metadata = {finish:choice.finish_reason,usage:normalize(raw.usage,!result),rate};
+    // A validated completion can consume its entire allowance before emitting visible text.
+    if (!result) return {...metadata,status:"failed",failure:"empty_response"};
+    return {...metadata,status:"review",result};
   }
   try { return await Promise.race([exchange(), timeout]); }
   finally { signal.removeEventListener("abort",onAbort); }

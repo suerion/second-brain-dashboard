@@ -12,7 +12,7 @@ function block(value) {
   return fence+"\n"+text+"\n"+fence;
 }
 export function filename(t) {
-  const slug = t.title.normalize("NFKD").replace(/[^a-z0-9]+/gi,"-").slice(0,48).replace(/^-|-$/g,"");
+  const slug = t.title.normalize("NFKD").replace(/\p{M}/gu,"").replace(/[^a-z0-9]+/gi,"-").slice(0,48).replace(/^-|-$/g,"");
   const date = new Date(t.events[0].time).toISOString().slice(0,10);
   return [t.project,date,slug || "Auftrag",t.id.slice(0,8)].join("-")+".md";
 }
@@ -22,7 +22,7 @@ export function markdown(t) {
     "# Simulation · "+(states[t.status] ?? "Ungeprüft"),
     t.id+" · Version "+t.version+" · "+t.provider+" / "+t.model+" · keine externe Übertragung",
     "## Auftrag", block(t.title), block(t.input),
-    "## Arbeitsfreigabe", "Einmalig verbraucht je Versuch · "+t.count+" Versuch(e)",
+    "## Arbeitsfreigabe", "Einmalig verbraucht je Versuch · "+t.count+(t.count === 1 ? " Versuch" : " Versuche"),
     "## Ergebnis"+(t.finish === "length" ? " (gekürzt)" : ""), block(t.result),
     "## Nutzung · Simulation · 0,00 €"
   ];
